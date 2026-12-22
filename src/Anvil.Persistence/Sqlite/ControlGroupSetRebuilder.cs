@@ -17,9 +17,52 @@ internal sealed class StoredNodeAllocationRow
     public string? GroupId { get; init; }
 }
 
-/// <summary>从数据库全量分配行校验并还原静态控制组集合。</summary>
+/// <summary>校验控制组定义与数据库分配行并构建静态控制组集合。</summary>
 internal static class ControlGroupSetRebuilder
 {
+    internal static ProjectControlGroups BuildFromDefinitions(
+        string projectId,
+        TopologyTree tree,
+        IReadOnlyList<ControlGroupDefinition> groups)
+    {
+        if (groups.Count == 0)
+        {
+            throw new ArgumentException("提交控制组分配时至少需要包含 1 个控制组。", nameof(groups));
+        }
+
+        var builder = new ControlGroupSetBuilder(tree);
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var normalizedIds = new string[groups.Count];
+        var normalizedNames = new string[groups.Count];
+
+        for (var i = 0; i < groups.Count; i++)
+        {
+            var def = groups[i] ?? throw new ArgumentException("控制组定义不能为空。", nameof(groups));
+            var trimmedId = SqliteTopologyDatabase.NormalizeRequiredText(def.Id, nameof(groups));
+            var trimmedName = SqliteTopologyDatabase.NormalizeRequiredText(def.Name, nameof(groups));
+            ArgumentNullException.ThrowIfNull(def.AssignedNodes, nameof(groups));
+
+            if (!seenNames.Add(trimmedName))
+            {
+                throw new InvalidOperationException($"项目 {projectId} 中已存在同名控制组「{trimmedName}」。");
+            }
+
+            normalizedIds[i] = trimmedId;
+            normalizedNames[i] = trimmedName;
+            builder.AddGroup(trimmedId, def.AssignedNodes);
+        }
+
+        var groupSet = builder.Build();
+        var projectGroups = ImmutableArray.CreateBuilder<ProjectControlGroup>(groups.Count);
+        for (var i = 0; i < groups.Count; i++)
+        {
+            var id = normalizedIds[i];
+            projectGroups.Add(new ProjectControlGroup(id, normalizedNames[i], groupSet.GetGroup(id)));
+        }
+
+        return new ProjectControlGroups(projectId, projectGroups.MoveToImmutable(), groupSet);
+    }
+
     internal static ProjectControlGroups Rebuild(
         string projectId,
         TopologyTree tree,
@@ -28,14 +71,14 @@ internal static class ControlGroupSetRebuilder
     {
         if (groupRows.Count == 0)
         {
-            throw new InvalidDataException($"Project '{projectId}' has no persisted control groups.");
+            throw new InvalidDataException($"项目 {projectId} 缺少已持久化的控制组记录。");
         }
 
         var expectedPhysicalCount = tree.TotalNodeCount - 1;
         if (allocationRows.Count != expectedPhysicalCount)
         {
             throw new InvalidDataException(
-                $"Project '{projectId}' expected {expectedPhysicalCount} node allocation row(s), got {allocationRows.Count}.");
+                $"项目 {projectId} 期望 {expectedPhysicalCount} 条节点分配记录，实际为 {allocationRows.Count} 条。");
         }
 
         var parsedByAddress = ParseAllocations(projectId, tree, allocationRows, out var rootsByGroupId);
@@ -45,7 +88,8 @@ internal static class ControlGroupSetRebuilder
         var projectGroups = ImmutableArray.CreateBuilder<ProjectControlGroup>(groupRows.Count);
         foreach (var row in groupRows)
         {
-            projectGroups.Add(new ProjectControlGroup(row.Id, row.Name, groupSet.GetGroup(row.Id)));
+            var trimmedId = row.Id.Trim();
+            projectGroups.Add(new ProjectControlGroup(trimmedId, row.Name.Trim(), groupSet.GetGroup(trimmedId)));
         }
 
         return new ProjectControlGroups(projectId, projectGroups.MoveToImmutable(), groupSet);
@@ -66,23 +110,22 @@ internal static class ControlGroupSetRebuilder
                 || address.IsRoot
                 || !tree.Contains(address))
             {
-                throw new InvalidDataException(
-                    $"Project '{projectId}' contains invalid allocation node address '{row.Address}'.");
+                throw new InvalidDataException($"项目 {projectId} 包含非法节点分配坐标 {row.Address}。");
             }
 
             var kind = ParseKind(projectId, row.Address, row.AllocationKind, row.GroupId);
-            if (!parsedByAddress.TryAdd(address, new ParsedAllocation(kind, row.GroupId)))
+            var normalizedGroupId = row.GroupId?.Trim();
+            if (!parsedByAddress.TryAdd(address, new ParsedAllocation(kind, normalizedGroupId)))
             {
-                throw new InvalidDataException(
-                    $"Project '{projectId}' contains duplicate allocation row for '{address}'.");
+                throw new InvalidDataException($"项目 {projectId} 存在重复的节点分配记录 {address}。");
             }
 
             if (kind == NodeAllocationKind.AssignedRoot)
             {
-                if (!rootsByGroupId.TryGetValue(row.GroupId!, out var list))
+                if (!rootsByGroupId.TryGetValue(normalizedGroupId!, out var list))
                 {
                     list = [];
-                    rootsByGroupId[row.GroupId!] = list;
+                    rootsByGroupId[normalizedGroupId!] = list;
                 }
 
                 list.Add(address);
@@ -113,7 +156,7 @@ internal static class ControlGroupSetRebuilder
         if (!validGroupPairing)
         {
             throw new InvalidDataException(
-                $"Project '{projectId}' node '{rawAddress}' has corrupted allocation '{rawKind}' (group '{groupId}').");
+                $"项目 {projectId} 节点 {rawAddress} 的分配状态 {rawKind}（组 {groupId}）已损坏。");
         }
 
         return kind;
@@ -133,35 +176,36 @@ internal static class ControlGroupSetRebuilder
         {
             if (string.IsNullOrWhiteSpace(row.Id) || string.IsNullOrWhiteSpace(row.Name))
             {
-                throw new InvalidDataException($"Project '{projectId}' contains a control group with empty id or name.");
+                throw new InvalidDataException($"项目 {projectId} 存在标识或名称为空的控制组记录。");
             }
 
-            if (!seenGroups.Add(row.Id) || !seenNames.Add(row.Name.Trim()))
+            var trimmedId = row.Id.Trim();
+            var trimmedName = row.Name.Trim();
+            if (!seenGroups.Add(trimmedId) || !seenNames.Add(trimmedName))
             {
-                throw new InvalidDataException($"Project '{projectId}' contains duplicate control group id or name '{row.Name}'.");
+                throw new InvalidDataException($"项目 {projectId} 存在重复的控制组标识或名称「{trimmedName}」。");
             }
 
-            if (!rootsByGroupId.TryGetValue(row.Id, out var roots) || roots.Count == 0)
+            if (!rootsByGroupId.TryGetValue(trimmedId, out var roots) || roots.Count == 0)
             {
-                throw new InvalidDataException(
-                    $"Project '{projectId}' control group '{row.Id}' has no AssignedRoot nodes.");
+                throw new InvalidDataException($"项目 {projectId} 控制组 {trimmedId} 缺少顶层分配节点。");
             }
 
             try
             {
-                builder.AddGroup(row.Id, roots);
+                builder.AddGroup(trimmedId, roots);
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or KeyNotFoundException)
             {
                 throw new InvalidDataException(
-                    $"Project '{projectId}' control group '{row.Id}' failed validation: {ex.Message}",
+                    $"项目 {projectId} 控制组 {trimmedId} 校验失败：{ex.Message}",
                     ex);
             }
         }
 
         if (rootsByGroupId.Count != seenGroups.Count)
         {
-            throw new InvalidDataException($"Project '{projectId}' has AssignedRoot rows referencing unknown groups.");
+            throw new InvalidDataException($"项目 {projectId} 存在指向未知控制组的顶层分配记录。");
         }
 
         return builder.Build();
@@ -185,8 +229,7 @@ internal static class ControlGroupSetRebuilder
                 || stored.Kind != expected.Kind
                 || !string.Equals(stored.GroupId, expected.Group?.Id, StringComparison.Ordinal))
             {
-                throw new InvalidDataException(
-                    $"Project '{projectId}' allocation mismatch at node '{node.Address}'.");
+                throw new InvalidDataException($"项目 {projectId} 在节点 {node.Address} 处的分配状态不一致。");
             }
         }
     }

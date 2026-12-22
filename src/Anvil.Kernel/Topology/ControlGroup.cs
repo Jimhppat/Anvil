@@ -98,7 +98,7 @@ public sealed class ControlGroup
         ArgumentNullException.ThrowIfNull(state);
         if (!ReferenceEquals(state.Tree, Tree))
         {
-            throw new ArgumentException("TopologyState does not belong to this control group's tree.", nameof(state));
+            throw new ArgumentException("传入的拓扑启停状态不属于当前控制组的拓扑树。", nameof(state));
         }
 
         if (targetLevel.HasValue)

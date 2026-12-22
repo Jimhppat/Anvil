@@ -45,8 +45,7 @@ public sealed class TopologyNode
     public TopologyNode GetChild(byte index) =>
         TryGetChild(index, out var child)
             ? child
-            : throw new KeyNotFoundException(
-                $"Node '{Address}' does not have child #{index} (child count: {Children.Length}).");
+            : throw new KeyNotFoundException($"节点 {Address} 不存在序号为 {index} 的子节点（当前子节点数：{Children.Length}）。");
 
     public IEnumerable<TopologyNode> GetAncestors()
     {

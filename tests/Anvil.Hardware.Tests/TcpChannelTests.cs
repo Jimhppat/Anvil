@@ -156,6 +156,48 @@ public class TcpChannelTests
             () => new TcpChannelOptions { Host = "127.0.0.1", Port = 502, IoTimeout = TimeSpan.Zero });
     }
 
+    [Fact]
+    public async Task Synchronous_stream_read_and_write_exchange_bytes_cleanly()
+    {
+        using var listener = CreateLoopbackListener(out var port);
+        await using var channel = CreateChannel(port);
+        var states = ChannelTestKit.TrackStates(channel.Connection);
+
+        var acceptTask = listener.AcceptTcpClientAsync(TestToken).AsTask();
+        channel.Connection.Connect();
+        using var server = await acceptTask.Guarded();
+        await ChannelTestKit.WaitForAsync(states, channel.Connection, ConnectionState.Connected);
+
+        var serverStream = server.GetStream();
+        var echoTask = Task.Run(
+            async () =>
+            {
+                var buf = new byte[2];
+                await serverStream.ReadExactlyAsync(buf, TestToken);
+                await serverStream.WriteAsync(new byte[] { buf[1], buf[0] }, TestToken);
+            },
+            TestToken);
+
+        var echoed = await channel.ExchangeAsync(
+            (stream, _) =>
+            {
+                Assert.Throws<ArgumentOutOfRangeException>(() => stream.Read(new byte[2], -1, 1));
+                stream.Write([0x10, 0x20], 0, 2);
+                var reply = new byte[2];
+                var total = 0;
+                while (total < reply.Length)
+                {
+                    total += stream.Read(reply, total, reply.Length - total);
+                }
+
+                return Task.FromResult(reply);
+            },
+            cancellationToken: TestToken).Guarded();
+
+        await echoTask.Guarded();
+        Assert.Equal([0x20, 0x10], echoed);
+    }
+
     private static TcpListener CreateLoopbackListener(out int port)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);

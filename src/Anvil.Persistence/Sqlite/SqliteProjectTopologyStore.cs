@@ -1,3 +1,4 @@
+using Anvil.Application.Topology;
 using Anvil.Kernel.Topology;
 using Anvil.Persistence.Topology;
 using Dapper;
@@ -54,24 +55,24 @@ public sealed class SqliteProjectTopologyStore : IProjectTopologyStore
         TopologyTree tree,
         CancellationToken cancellationToken = default)
     {
-        SqliteTopologyDatabase.ValidateRequiredText(id, nameof(id));
-        SqliteTopologyDatabase.ValidateRequiredText(name, nameof(name));
+        var normalizedId = SqliteTopologyDatabase.NormalizeRequiredText(id, nameof(id));
+        var normalizedName = SqliteTopologyDatabase.NormalizeRequiredText(name, nameof(name));
         ArgumentNullException.ThrowIfNull(tree);
 
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = SqliteTopologyDatabase.BeginWriteTransaction(connection);
 
         try
         {
             await connection.ExecuteAsync(
                 new CommandDefinition(
                     InsertProjectSql,
-                    new { Id = id, Name = name, MiddleLevels = (int)tree.MiddleLevels },
+                    new { Id = normalizedId, Name = normalizedName, MiddleLevels = (int)tree.MiddleLevels },
                     transaction,
                     cancellationToken: cancellationToken))
                 .ConfigureAwait(false);
 
-            var nodeRows = BuildNodeParameters(id, tree);
+            var nodeRows = BuildNodeParameters(normalizedId, tree);
             await connection.ExecuteAsync(
                 new CommandDefinition(
                     InsertNodeSql,
@@ -84,13 +85,13 @@ public sealed class SqliteProjectTopologyStore : IProjectTopologyStore
         }
         catch (SqliteException ex) when (ex.SqliteExtendedErrorCode is SqliteConstraintPrimaryKey or SqliteConstraintUnique)
         {
-            throw new InvalidOperationException($"Project '{id}' already exists.", ex);
+            throw new InvalidOperationException($"项目 {normalizedId} 已存在。", ex);
         }
 
         _logger.LogInformation(
-            "Created static topology for project {ProjectId} ({Name}) with {NodeCount} nodes.",
-            id,
-            name,
+            "已创建项目 {ProjectId}（{Name}）的静态拓扑，共 {NodeCount} 个节点。",
+            normalizedId,
+            normalizedName,
             tree.TotalNodeCount);
     }
 
@@ -98,11 +99,11 @@ public sealed class SqliteProjectTopologyStore : IProjectTopologyStore
         string id,
         CancellationToken cancellationToken = default)
     {
-        SqliteTopologyDatabase.ValidateRequiredText(id, nameof(id));
+        var normalizedId = SqliteTopologyDatabase.NormalizeRequiredText(id, nameof(id));
 
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         var project = await connection.QuerySingleOrDefaultAsync<StoredProjectRow>(
-            new CommandDefinition(SelectProjectSql, new { Id = id }, cancellationToken: cancellationToken))
+            new CommandDefinition(SelectProjectSql, new { Id = normalizedId }, cancellationToken: cancellationToken))
             .ConfigureAwait(false);
 
         if (project is null)
@@ -111,7 +112,7 @@ public sealed class SqliteProjectTopologyStore : IProjectTopologyStore
         }
 
         var nodeRows = (await connection.QueryAsync<StoredTopologyNodeRow>(
-            new CommandDefinition(SelectNodesSql, new { ProjectId = id }, cancellationToken: cancellationToken))
+            new CommandDefinition(SelectNodesSql, new { ProjectId = normalizedId }, cancellationToken: cancellationToken))
             .ConfigureAwait(false)).AsList();
 
         var tree = TopologyTreeRebuilder.Rebuild(project.Id, project.MiddleLevels, nodeRows);
@@ -122,9 +123,9 @@ public sealed class SqliteProjectTopologyStore : IProjectTopologyStore
         string id,
         CancellationToken cancellationToken = default) =>
         await TryGetAsync(id, cancellationToken).ConfigureAwait(false)
-        ?? throw new KeyNotFoundException($"Project '{id}' does not exist.");
+        ?? throw new KeyNotFoundException($"项目 {id.Trim()} 不存在。");
 
-    public async Task<IReadOnlyList<Anvil.Application.Topology.ProjectListItem>> ListAsync(
+    public async Task<IReadOnlyList<ProjectListItem>> ListAsync(
         CancellationToken cancellationToken = default)
     {
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -141,13 +142,19 @@ public sealed class SqliteProjectTopologyStore : IProjectTopologyStore
                 cancellationToken: cancellationToken))
             .ConfigureAwait(false);
 
-        var list = new List<Anvil.Application.Topology.ProjectListItem>();
+        var list = new List<ProjectListItem>();
         foreach (var row in rows)
         {
-            list.Add(new Anvil.Application.Topology.ProjectListItem(
+            var middleLevels = (TopologyMiddleLevels)row.MiddleLevels;
+            if (row.MiddleLevels is < 0 or > 15 || !TopologyRules.IsValidMiddleLevels(middleLevels))
+            {
+                throw new InvalidDataException($"项目 {row.Id} 的 middle_levels 值 {row.MiddleLevels} 非法。");
+            }
+
+            list.Add(new ProjectListItem(
                 row.Id,
                 row.Name,
-                (TopologyMiddleLevels)row.MiddleLevels,
+                middleLevels,
                 row.ControlGroupsCreated != 0));
         }
 
@@ -158,19 +165,19 @@ public sealed class SqliteProjectTopologyStore : IProjectTopologyStore
         string id,
         CancellationToken cancellationToken = default)
     {
-        SqliteTopologyDatabase.ValidateRequiredText(id, nameof(id));
+        var normalizedId = SqliteTopologyDatabase.NormalizeRequiredText(id, nameof(id));
 
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         var affected = await connection.ExecuteAsync(
             new CommandDefinition(
                 "DELETE FROM projects WHERE id = @Id;",
-                new { Id = id },
+                new { Id = normalizedId },
                 cancellationToken: cancellationToken))
             .ConfigureAwait(false);
 
         if (affected > 0)
         {
-            _logger.LogInformation("Deleted project {ProjectId} and its topology data.", id);
+            _logger.LogInformation("已删除项目 {ProjectId} 及其全部拓扑数据。", normalizedId);
             return true;
         }
 

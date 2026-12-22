@@ -31,7 +31,8 @@ public sealed record ConnectionPolicy
             (long)Math.Min(InitialRetryDelay.Ticks * Math.Pow(2, retry - 1), MaxRetryDelay.Ticks));
     }
 
-    internal void Validate() =>
+    /// <summary>校验重试参数组合是否合法。</summary>
+    public void Validate() =>
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxRetryDelay, InitialRetryDelay, nameof(MaxRetryDelay));
 
     // 上限是 .NET 定时器能接受的最大值。

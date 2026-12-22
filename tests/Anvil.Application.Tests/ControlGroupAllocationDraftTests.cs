@@ -117,5 +117,20 @@ public class ControlGroupAllocationDraftTests
         Assert.Equal(0, draft.AssignedNodeCount);
         Assert.Equal(4, draft.UnassignedNodeCount);
         Assert.Equal(4, draft.GetUnassignedNodes(TopologyLevel.Product).Count());
+
+        // 空白 groupId 报错，仅 null 自动生成。
+        Assert.Throws<ArgumentException>(() => draft.CreateGroup("GroupD", ""));
+        Assert.Throws<ArgumentException>(() => draft.CreateGroup("GroupD", "   "));
+
+        // 提交冻结后，任何修改草稿的操作均被拦截。
+        draft.AssignNode(g1.Id, TopologyAddress.ForProduct(1));
+        draft.MarkCommitted();
+        Assert.True(draft.IsCommitted);
+        Assert.Throws<InvalidOperationException>(() => draft.CreateGroup("NewGroup"));
+        Assert.Throws<InvalidOperationException>(() => draft.RenameGroup(g1.Id, "Renamed"));
+        Assert.Throws<InvalidOperationException>(() => draft.RemoveGroup(g1.Id));
+        Assert.Throws<InvalidOperationException>(() => draft.ClearGroupNodes(g1.Id));
+        Assert.Throws<InvalidOperationException>(() => draft.AssignNode(g1.Id, TopologyAddress.ForProduct(2)));
+        Assert.Throws<InvalidOperationException>(() => draft.UnassignNode(g1.Id, TopologyAddress.ForProduct(1)));
     }
 }

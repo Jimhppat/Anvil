@@ -148,4 +148,50 @@ public class SqliteProjectControlGroupStoreTests
         await Assert.ThrowsAsync<InvalidDataException>(() => groupStore.GetAsync("p-tamper-1", tree, TestToken));
         await Assert.ThrowsAsync<InvalidDataException>(() => groupStore.GetAsync("p-tamper-2", tree, TestToken));
     }
+
+    [Fact]
+    public async Task Irregular_tree_with_same_node_count_but_different_addresses_is_rejected_as_argument_error()
+    {
+        using var temp = new TempSqliteDb();
+        var db = await temp.CreateInitializedDatabaseAsync();
+        var projectStore = new SqliteProjectTopologyStore(db);
+        var groupStore = new SqliteProjectControlGroupStore(db);
+
+        // 树 A：C1 含 2 产品位、C2 空（5 节点）。
+        var builderA = new TopologyBuilder(TopologyMiddleLevels.Cabinet);
+        builderA.AddChild().AddChildren(2);
+        builderA.AddChild();
+        var treeA = builderA.Build();
+
+        // 树 B：C1、C2 各 1 产品位（5 节点）。
+        var treeB = TopologyTree.CreateUniform(TopologyMiddleLevels.Cabinet, 2, 1);
+
+        await projectStore.CreateAsync("p-irreg", "异构拓扑校验", treeA, TestToken);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            groupStore.CreateAsync(
+                "p-irreg",
+                treeB,
+                [new("g-1", "组1", [TopologyAddress.ForCabinet(1)])],
+                TestToken));
+
+        await groupStore.CreateAsync(
+            "p-irreg",
+            treeA,
+            [new("g-1", "组1", [TopologyAddress.ForCabinet(1)])],
+            TestToken);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            groupStore.TryGetAsync("p-irreg", treeB, TestToken));
+
+        // 篡改 middle_levels 后列表查询抛异常。
+        await using (var conn = new SqliteConnection(temp.ConnectionString))
+        {
+            await conn.OpenAsync(TestToken);
+            await conn.ExecuteAsync("PRAGMA ignore_check_constraints = ON;");
+            await conn.ExecuteAsync("UPDATE projects SET middle_levels = 99 WHERE id = 'p-irreg';");
+        }
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => projectStore.ListAsync(TestToken));
+    }
 }

@@ -39,17 +39,22 @@ public class SqliteProjectTopologyServiceTests
 
         var committed = await service.CommitAllocationDraftAsync(workspace, draft, TestToken);
         Assert.True(workspace.IsControlGroupsLocked);
+        Assert.True(draft.IsCommitted);
         Assert.Same(committed, workspace.ControlGroups);
 
-        // 提交锁定后禁止再次开启草稿或二次提交。
+        // 提交锁定后禁止再次开启草稿、二次提交或继续篡改旧草稿。
         Assert.Throws<InvalidOperationException>(() => service.CreateAllocationDraft(workspace));
+        Assert.Throws<InvalidOperationException>(() => draft.CreateGroup("新组"));
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.CommitAllocationDraftAsync(workspace, draft, TestToken));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.CreateProjectAsync("非法空白ID项目", tree, "   ", TestToken));
 
         var listAfterCommit = await service.ListProjectsAsync(TestToken);
         Assert.True(listAfterCommit[0].IsControlGroupsLocked);
 
-        // 3. 运行期切换单节点禁用，模拟重启重新打开工作区。
+        // 3. 切换单节点禁用，订阅者报错不影响落盘与返回。
+        workspace.State.StateChanged += (_, _) => throw new InvalidOperationException("模拟界面回调报错。");
         var disabledAddr = TopologyAddress.Parse("C1.L1.P2");
         Assert.True(await service.SetNodeEnabledAsync(workspace, disabledAddr, false, TestToken));
 

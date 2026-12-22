@@ -209,6 +209,7 @@ public class TopologyAddressTests
 
         if (input is not null)
         {
+            Assert.False(TopologyAddress.TryParse(input.AsSpan(), out _));
             Assert.Throws<FormatException>(() => TopologyAddress.Parse(input));
         }
     }

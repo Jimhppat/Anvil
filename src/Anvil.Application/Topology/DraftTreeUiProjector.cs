@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Anvil.Kernel.Topology;
 
 namespace Anvil.Application.Topology;
@@ -10,8 +11,36 @@ internal sealed class DraftMutableGroup(string id, string name)
     public int TotalNodeCount { get; private set; }
     public int ProductCount { get; private set; }
 
-    public void UpdateCounts(int total, int products)
+    public void ClearRoots()
     {
+        Roots.Clear();
+        TotalNodeCount = 0;
+        ProductCount = 0;
+    }
+
+    public void RecalculateCounts(TopologyTree tree)
+    {
+        var total = 0;
+        var products = 0;
+        foreach (var root in Roots)
+        {
+            var rootNode = tree.GetNode(root);
+            total++;
+            if (rootNode.Level == TopologyLevel.Product)
+            {
+                products++;
+            }
+
+            foreach (var descendant in rootNode.GetDescendants())
+            {
+                total++;
+                if (descendant.Level == TopologyLevel.Product)
+                {
+                    products++;
+                }
+            }
+        }
+
         TotalNodeCount = total;
         ProductCount = products;
     }
@@ -20,12 +49,77 @@ internal sealed class DraftMutableGroup(string id, string name)
         new(Id, Name, [.. Roots], TotalNodeCount, ProductCount);
 }
 
+/// <summary>管理草稿节点在各控制组间的归属映射与跨组冲突校验。</summary>
+internal sealed class DraftNodeOwnership
+{
+    private readonly Dictionary<TopologyAddress, DraftMutableGroup> _ownerByAddress = [];
+
+    public int AssignedCount => _ownerByAddress.Count;
+
+    public bool IsAssigned(TopologyAddress address) => _ownerByAddress.ContainsKey(address);
+
+    public bool TryGetOwner(
+        TopologyAddress address,
+        [NotNullWhen(true)] out DraftMutableGroup? owner) =>
+        _ownerByAddress.TryGetValue(address, out owner);
+
+    public void EnsureSubtreeAvailableFor(DraftMutableGroup targetGroup, TopologyNode targetNode)
+    {
+        CheckSingleOwner(targetGroup, targetNode.Address, targetNode.Address);
+        foreach (var descendant in targetNode.GetDescendants())
+        {
+            CheckSingleOwner(targetGroup, targetNode.Address, descendant.Address);
+        }
+    }
+
+    public void ReleaseGroup(TopologyTree tree, DraftMutableGroup group)
+    {
+        foreach (var root in group.Roots)
+        {
+            MarkSubtree(tree.GetNode(root), null);
+        }
+    }
+
+    public void MarkSubtree(TopologyNode rootNode, DraftMutableGroup? owner)
+    {
+        SetSingleOwner(rootNode.Address, owner);
+        foreach (var descendant in rootNode.GetDescendants())
+        {
+            SetSingleOwner(descendant.Address, owner);
+        }
+    }
+
+    private void CheckSingleOwner(
+        DraftMutableGroup targetGroup,
+        TopologyAddress requested,
+        TopologyAddress address)
+    {
+        if (_ownerByAddress.TryGetValue(address, out var existing) && !ReferenceEquals(existing, targetGroup))
+        {
+            throw new InvalidOperationException(
+                $"无法将 {requested} 分配给「{targetGroup.Name}」：节点 {address} 已归属「{existing.Name}」。");
+        }
+    }
+
+    private void SetSingleOwner(TopologyAddress address, DraftMutableGroup? owner)
+    {
+        if (owner is null)
+        {
+            _ownerByAddress.Remove(address);
+        }
+        else
+        {
+            _ownerByAddress[address] = owner;
+        }
+    }
+}
+
 /// <summary>计算拓扑节点在控制组草稿页的六种交互状态。</summary>
 internal static class DraftTreeUiProjector
 {
     internal static DraftNodeUiState ProjectNode(
         TopologyNode node,
-        Dictionary<TopologyAddress, DraftMutableGroup> ownerByAddress,
+        DraftNodeOwnership ownership,
         IReadOnlyList<DraftMutableGroup> groups,
         DraftMutableGroup? activeGroup)
     {
@@ -36,7 +130,7 @@ internal static class DraftTreeUiProjector
                 null, null, null, CanAssign: false, CanUnassign: false);
         }
 
-        if (ownerByAddress.TryGetValue(node.Address, out var owner))
+        if (ownership.TryGetOwner(node.Address, out var owner))
         {
             return BuildOwnedState(node, owner, activeGroup);
         }

@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 
 namespace Anvil.Kernel.Topology;
 
-/// <summary>物理拓扑树构建器（仅构建期可裁剪中间层）。</summary>
+/// <summary>静态物理拓扑树构建器（仅构建期可裁剪中间层）。</summary>
 public sealed class TopologyBuilder
 {
     private readonly ImmutableArray<TopologyLevel> _activeLevels;
@@ -12,7 +12,7 @@ public sealed class TopologyBuilder
         TopologyRules.EnsureValidMiddleLevels(middleLevels, nameof(middleLevels));
         MiddleLevels = middleLevels;
         _activeLevels = middleLevels.GetActiveLevels();
-        Root = new TopologyNodeBuilder(TopologyAddress.Root, _activeLevels, depth: 0, isSelfEnabled: true);
+        Root = new TopologyNodeBuilder(TopologyAddress.Root, _activeLevels, depth: 0);
     }
 
     public TopologyMiddleLevels MiddleLevels { get; }
@@ -20,7 +20,7 @@ public sealed class TopologyBuilder
     public TopologyNodeBuilder Root { get; }
     public int ChildCount => Root.ChildCount;
 
-    public TopologyNodeBuilder AddChild(bool isEnabled = true) => Root.AddChild(isEnabled);
+    public TopologyNodeBuilder AddChild() => Root.AddChild();
 
     public TopologyBuilder AddChildren(int count, Action<TopologyNodeBuilder>? configure = null)
     {
@@ -28,13 +28,13 @@ public sealed class TopologyBuilder
         return this;
     }
 
-    /// <summary>生成结构锁定的独立拓扑树。</summary>
+    /// <summary>生成结构锁定的纯静态拓扑树。</summary>
     public TopologyTree Build()
     {
         var countsByLevel = new int[TopologyRules.LevelCount];
-        var enabledCountsByLevel = new int[TopologyRules.LevelCount];
-        var root = BuildNode(Root, parent: null, parentEffectiveEnabled: true, countsByLevel, enabledCountsByLevel);
-        return new TopologyTree(MiddleLevels, root, countsByLevel, enabledCountsByLevel);
+        var nodes = new List<TopologyNode>();
+        var root = BuildNode(Root, parent: null, countsByLevel, nodes);
+        return new TopologyTree(MiddleLevels, root, countsByLevel, [.. nodes]);
     }
 
     internal static TopologyTree CreateUniform(
@@ -111,20 +111,14 @@ public sealed class TopologyBuilder
     private static TopologyNode BuildNode(
         TopologyNodeBuilder source,
         TopologyNode? parent,
-        bool parentEffectiveEnabled,
         int[] countsByLevel,
-        int[] enabledCountsByLevel)
+        List<TopologyNode> nodes)
     {
-        var isSelfEnabled = source.IsSelfEnabled;
-        var isEffectiveEnabled = parentEffectiveEnabled && isSelfEnabled;
-        var levelIndex = (int)source.Level;
-        countsByLevel[levelIndex]++;
-        if (isEffectiveEnabled)
-        {
-            enabledCountsByLevel[levelIndex]++;
-        }
+        countsByLevel[(int)source.Level]++;
+        var flatIndex = nodes.Count;
+        nodes.Add(null!);
 
-        return new TopologyNode(source.Address, parent, isSelfEnabled, isEffectiveEnabled, current =>
+        var created = new TopologyNode(source.Address, parent, flatIndex, current =>
         {
             var childCount = source.ChildCount;
             if (childCount == 0)
@@ -135,20 +129,18 @@ public sealed class TopologyBuilder
             var children = ImmutableArray.CreateBuilder<TopologyNode>(childCount);
             for (var i = 0; i < childCount; i++)
             {
-                children.Add(BuildNode(
-                    source.GetChildInternal(i),
-                    current,
-                    isEffectiveEnabled,
-                    countsByLevel,
-                    enabledCountsByLevel));
+                children.Add(BuildNode(source.GetChildInternal(i), current, countsByLevel, nodes));
             }
 
             return children.MoveToImmutable();
         });
+
+        nodes[flatIndex] = created;
+        return created;
     }
 }
 
-/// <summary>拓扑单个节点构建器（连续分配 1..128 物理序号）。</summary>
+/// <summary>静态拓扑单节点构建器（连续分配 1..128 物理序号）。</summary>
 public sealed class TopologyNodeBuilder
 {
     private readonly ImmutableArray<TopologyLevel> _activeLevels;
@@ -158,37 +150,22 @@ public sealed class TopologyNodeBuilder
     internal TopologyNodeBuilder(
         TopologyAddress address,
         ImmutableArray<TopologyLevel> activeLevels,
-        int depth,
-        bool isSelfEnabled)
+        int depth)
     {
         Address = address;
         _activeLevels = activeLevels;
         _depth = depth;
-        IsSelfEnabled = isSelfEnabled;
     }
 
     public TopologyAddress Address { get; }
     public TopologyLevel Level => Address.Level;
     public byte Index => Address.Index;
-    public bool IsSelfEnabled { get; private set; }
     public int ChildCount => _children?.Count ?? 0;
 
     public IReadOnlyList<TopologyNodeBuilder> Children =>
         _children is null ? [] : _children.AsReadOnly();
 
-    public TopologyNodeBuilder SetEnabled(bool isEnabled)
-    {
-        if (!Level.CanDisableNode())
-        {
-            throw new InvalidOperationException(
-                $"Node '{Address}' at level '{Level}' cannot be enabled or disabled.");
-        }
-
-        IsSelfEnabled = isEnabled;
-        return this;
-    }
-
-    public TopologyNodeBuilder AddChild(bool isEnabled = true)
+    public TopologyNodeBuilder AddChild()
     {
         if (_depth >= _activeLevels.Length - 1)
         {
@@ -206,11 +183,7 @@ public sealed class TopologyNodeBuilder
         _children ??= [];
         var childLevel = _activeLevels[_depth + 1];
         var nextIndex = (byte)(currentCount + 1);
-        var child = new TopologyNodeBuilder(
-            Address.Child(childLevel, nextIndex),
-            _activeLevels,
-            _depth + 1,
-            isEnabled);
+        var child = new TopologyNodeBuilder(Address.Child(childLevel, nextIndex), _activeLevels, _depth + 1);
         _children.Add(child);
         return child;
     }

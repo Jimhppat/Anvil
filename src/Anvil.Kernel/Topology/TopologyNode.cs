@@ -3,23 +3,18 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace Anvil.Kernel.Topology;
 
-/// <summary>拓扑树节点（结构锁定，物理节点可动态启停）。</summary>
+/// <summary>纯静态不可变的拓扑树节点。</summary>
 public sealed class TopologyNode
 {
-    private volatile bool _isSelfEnabled;
-    private volatile bool _isEffectiveEnabled;
-
     internal TopologyNode(
         TopologyAddress address,
         TopologyNode? parent,
-        bool isSelfEnabled,
-        bool isEffectiveEnabled,
+        int flatIndex,
         Func<TopologyNode, ImmutableArray<TopologyNode>> buildChildren)
     {
         Address = address;
         Parent = parent;
-        _isSelfEnabled = isSelfEnabled;
-        _isEffectiveEnabled = isEffectiveEnabled;
+        FlatIndex = flatIndex;
         Children = buildChildren(this);
     }
 
@@ -29,27 +24,11 @@ public sealed class TopologyNode
     public bool IsRoot => Address.IsRoot;
     public bool IsLeaf => Level == TopologyLevel.Product;
 
-    /// <summary>当前节点自身的独立启用开关。</summary>
-    public bool IsSelfEnabled => _isSelfEnabled;
-
-    /// <summary>实际有效启用状态（无锁读取）。</summary>
-    public bool IsEnabled => _isEffectiveEnabled;
-
     public TopologyNode? Parent { get; }
     public ImmutableArray<TopologyNode> Children { get; }
     public int ChildCount => Children.Length;
 
-    internal bool SelfEnabledInternal
-    {
-        get => _isSelfEnabled;
-        set => _isSelfEnabled = value;
-    }
-
-    internal bool EffectiveEnabledInternal
-    {
-        get => _isEffectiveEnabled;
-        set => _isEffectiveEnabled = value;
-    }
+    internal int FlatIndex { get; }
 
     public bool TryGetChild(byte index, [NotNullWhen(true)] out TopologyNode? child)
     {
@@ -63,16 +42,11 @@ public sealed class TopologyNode
         return false;
     }
 
-    public TopologyNode GetChild(byte index)
-    {
-        if (!TryGetChild(index, out var child))
-        {
-            throw new KeyNotFoundException(
+    public TopologyNode GetChild(byte index) =>
+        TryGetChild(index, out var child)
+            ? child
+            : throw new KeyNotFoundException(
                 $"Node '{Address}' does not have child #{index} (child count: {Children.Length}).");
-        }
-
-        return child;
-    }
 
     public IEnumerable<TopologyNode> GetAncestors()
     {
@@ -84,10 +58,8 @@ public sealed class TopologyNode
         }
     }
 
-    /// <summary>前序遍历后代节点；可按层级与启用状态剪枝。</summary>
-    public IEnumerable<TopologyNode> GetDescendants(
-        TopologyLevel? targetLevel = null,
-        bool enabledOnly = false)
+    /// <summary>前序遍历后代节点；指定层级时到达后剪枝。</summary>
+    public IEnumerable<TopologyNode> GetDescendants(TopologyLevel? targetLevel = null)
     {
         if (targetLevel.HasValue)
         {
@@ -98,60 +70,33 @@ public sealed class TopologyNode
             }
         }
 
-        return EnumerateDescendants(this, targetLevel, enabledOnly);
+        return EnumerateDescendants(this, targetLevel);
     }
 
     private static IEnumerable<TopologyNode> EnumerateDescendants(
         TopologyNode node,
-        TopologyLevel? targetLevel,
-        bool enabledOnly)
+        TopologyLevel? targetLevel)
     {
-        if (enabledOnly && !node.IsEnabled)
-        {
-            yield break;
-        }
-
         foreach (var child in node.Children)
         {
-            if (enabledOnly && !child.IsEnabled)
+            if (!targetLevel.HasValue)
             {
-                continue;
+                yield return child;
+                foreach (var grandChild in EnumerateDescendants(child, null))
+                {
+                    yield return grandChild;
+                }
             }
-
-            foreach (var item in VisitChild(child, targetLevel, enabledOnly))
+            else if (child.Level == targetLevel.Value)
             {
-                yield return item;
+                yield return child;
             }
-        }
-    }
-
-    private static IEnumerable<TopologyNode> VisitChild(
-        TopologyNode child,
-        TopologyLevel? targetLevel,
-        bool enabledOnly)
-    {
-        if (!targetLevel.HasValue)
-        {
-            yield return child;
-            foreach (var grandChild in EnumerateDescendants(child, null, enabledOnly))
+            else if (child.Level < targetLevel.Value && child.Children.Length > 0)
             {
-                yield return grandChild;
-            }
-
-            yield break;
-        }
-
-        if (child.Level == targetLevel.Value)
-        {
-            yield return child;
-            yield break;
-        }
-
-        if (child.Level < targetLevel.Value && child.Children.Length > 0)
-        {
-            foreach (var grandChild in EnumerateDescendants(child, targetLevel, enabledOnly))
-            {
-                yield return grandChild;
+                foreach (var grandChild in EnumerateDescendants(child, targetLevel))
+                {
+                    yield return grandChild;
+                }
             }
         }
     }

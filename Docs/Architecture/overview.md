@@ -18,7 +18,7 @@ CPU 不管主板上插的是什么设备，只规定接口，谁按接口接进�
 | 功能 | 进度 |
 |---|---|
 | [硬件连接](../Modules/connectivity.md) | 核心层与串口/TCP 通用通道已实现；[前端（UI）对接说明](../Modules/connectivity-ui.md) 已就绪 |
-| [物理拓扑](../Modules/topology.md) | 核心层已实现（六层拓扑树、寻址坐标、中间层裁剪与单节点动态启停） |
+| [物理拓扑](../Modules/topology.md) | 核心层静态拓扑、单节点动态启停与 SQLite + Dapper 持久化已实现；[前端（UI）对接说明](../Modules/topology-ui.md) 已就绪 |
 
 ## 4. 技术
 

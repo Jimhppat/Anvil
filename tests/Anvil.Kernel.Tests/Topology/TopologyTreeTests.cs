@@ -5,20 +5,17 @@ namespace Anvil.Kernel.Tests.Topology;
 public class TopologyTreeTests
 {
     [Fact]
-    public void Empty_tree_contains_only_enabled_project_root()
+    public void Empty_tree_contains_only_project_root()
     {
         var tree = TopologyTree.Empty;
 
         Assert.Equal(TopologyMiddleLevels.All, tree.MiddleLevels);
         Assert.Equal(1, tree.TotalNodeCount);
-        Assert.Equal(1, tree.EnabledNodeCount);
         Assert.True(tree.Root.IsRoot);
-        Assert.True(tree.Root.IsSelfEnabled);
-        Assert.True(tree.Root.IsEnabled);
         Assert.Empty(tree.Root.Children);
         Assert.True(tree.Contains(TopologyAddress.Root));
         Assert.False(tree.Contains(TopologyAddress.ForCabinet(1)));
-        Assert.Single(tree.GetAllNodes(enabledOnly: true));
+        Assert.Single(tree.GetAllNodes());
     }
 
     [Fact]
@@ -78,7 +75,6 @@ public class TopologyTreeTests
 
             var expectedProducts = 1 << childDepth;
             Assert.Equal(expectedProducts, tree.GetNodeCount(TopologyLevel.Product));
-            Assert.Equal(expectedProducts, tree.GetEnabledNodeCount(TopologyLevel.Product));
 
             var allNodes = tree.GetAllNodes().ToArray();
             Assert.Equal(tree.TotalNodeCount, allNodes.Length);
@@ -95,6 +91,26 @@ public class TopologyTreeTests
                 }
             }
         }
+    }
+
+    [Fact]
+    public void Irregular_tree_isolates_built_static_snapshot_from_builder()
+    {
+        var builder = new TopologyBuilder(TopologyMiddleLevels.Cabinet | TopologyMiddleLevels.Layer);
+        var c1 = builder.AddChild();
+        c1.AddChild().AddChildren(3);
+        c1.AddChild();
+        builder.AddChild();
+
+        var snapshot = builder.Build();
+
+        // 构建后继续修改构建器不影响已生成的静态树。
+        builder.AddChild();
+        c1.AddChild().AddChildren(4);
+
+        Assert.Equal(2, snapshot.GetNodeCount(TopologyLevel.Cabinet));
+        Assert.Equal(2, snapshot.GetNodeCount(TopologyLevel.Layer));
+        Assert.Equal(3, snapshot.GetNodeCount(TopologyLevel.Product));
     }
 
     [Fact]

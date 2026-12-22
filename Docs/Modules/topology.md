@@ -2,64 +2,64 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 已实现 |
+| 状态 | 核心层（第 2、3 节）与 SQLite + Dapper 持久化适配层（第 4 节）已实现；[前端（UI）对接说明](topology-ui.md) 已就绪 |
 | 日期 | 2026-12-22 |
 | 技术栈 | .NET 10 / C# 14 |
-| 架构 | 六边形架构（核心层纯结构模型） |
+| 架构 | 六边形架构（核心层动静分离 + 独立持久化适配层） |
 
 ---
 
-## 1. 模块定位与整体结构
+## 1. 模块定位与动静分离
 
-这个模块用来把现实世界里的物理设备空间，在数字世界里生成一棵由“项目”统一管理的**物理拓扑树**（最多六层：`项目 → 柜体 → 层 → 槽位 → 治具位 → 产品位`）。
+这个模块用来把现实世界里的物理设备空间，在数字世界里映射成由“项目”统一管理的**物理拓扑树**（最多六层：`项目 → 柜体 → 层 → 槽位 → 治具位 → 产品位`）。
 
-按六边形架构切分，核心层只管“**空间长什么样、每个位置在哪、哪个位置现在启用还是停用**”：
+整个模块严格按**“静态拓扑资源”**与**“动态单节点启停状态”**拆成两层职责，不混在一起：
 
-- **管什么**：
-  - 六层拓扑规则与数量上限校验（每个父节点最多挂 `0 ~ 128` 个子节点，从 `1` 开始连续编号不跳号；产品位下面固定 `0` 个子节点）。
-  - **生成拓扑时裁剪中间层**：不同设备结构深浅不同，生成拓扑时可以决定 `柜体、层、槽位、治具位` 这四层启用哪几层；四层全禁用时，产品位直接挂在项目下面。
-  - **生成后锁定结构、运行期随时启停单节点**：项目拓扑一旦生成，物理层级和节点位置就固定不变了；运行过程中可以随时禁用或重新启用任意单个物理节点（柜、层、槽、治具、产品位），并自动级联到下属节点。
-  - 每个节点的寻址坐标 `TopologyAddress`、按坐标快速定位、上下级查询与启用节点统计。
-- **不管什么**：
-  - 不管串口、网口、PLC、从站号（和 [硬件连接模块](connectivity.md) 互不依赖，由外层按坐标去绑定通道）。
-  - 不管产品条码、测试步骤、温度曲线、报警或历史测试记录（业务模块自己拿坐标当 Key 存运行数据）。
-  - 不管界面上的显示名称、别名备注、颜色和排版（UI 层拿坐标贴自己的名称标签）。
+1. **静态拓扑资源（`TopologyTree` / `TopologyNode` / `TopologyAddress`）**：
+   - 项目创建时生成一次，代表物理世界定型后的空间结构；**生成后 100% 纯只读不可变**（不带任何启停开关、不带锁、不带事件）。
+2. **动态启停状态（`TopologyState`）**：
+   - 独立挂在某棵静态 `TopologyTree` 之上，专门管理运行期任意物理节点（柜、层、槽、治具、产品位）的随时禁用与启用、父子级联计算与变更通知。
+   - 某个节点一旦被禁用，重启软件后依然保持禁用，**只有手动打开禁用才会恢复启用**。
+3. **持久化适配层（`Anvil.Persistence`，基于 `SQLite + Dapper`）**：
+   - 与硬件层（`Anvil.Hardware`）和 UI 层互不依赖；
+   - 静态项目拓扑写进显式节点表（创建项目写一次，之后只读）；单节点禁用写进独立的动态表（单行增删，绝不修改静态拓扑表）。
 
 ```mermaid
 flowchart LR
-    UI["UI 层 (贴显示名称 / 树形展示 / 点单节点启停)"]
-    Biz["业务调度模块 (按坐标取启用产品位 / 存测试状态)"]
+    UI["UI 层 (只引 Anvil.Kernel)<br/>展示静态树 / 切换单节点启停"]
+    Biz["其他业务模块<br/>按坐标查结构与当前可用工位"]
 
-    subgraph Core["核心层 Anvil.Kernel.Topology (不碰硬件 / UI / 业务数据)"]
-        Builder["拓扑构建器 (TopologyBuilder)"]
-        Tree["项目拓扑树 (TopologyTree)"]
-        Addr["寻址坐标 (TopologyAddress)"]
-        Builder -->|构建并锁定结构| Tree
-        Tree --- Addr
+    subgraph Kernel["核心层 Anvil.Kernel.Topology (零外部依赖)"]
+        Tree["静态拓扑资源<br/>(TopologyTree / TopologyNode / TopologyAddress)"]
+        State["动态启停状态<br/>(TopologyState)"]
+        State -->|只读参照| Tree
     end
 
-    Map["硬件映射层 (把 TopologyAddress 绑到 通道 + 从站号)"]
-    Host["启动 / 项目加载程序 (读项目配置 / 生成拓扑树)"]
+    subgraph Persist["持久化适配层 Anvil.Persistence (SQLite + Dapper)"]
+        ProjStore["静态拓扑仓储<br/>(SqliteProjectTopologyStore)"]
+        StateStore["动态禁用仓储<br/>(SqliteTopologyStateStore)"]
+    end
 
-    Host -.->|生成拓扑| Builder
-    UI -->|查结构 / 切启停 / 听事件| Tree
-    Biz -->|查启用工位 / 听事件| Tree
-    Map -->|按坐标定位物理位| Addr
+    UI -->|读静态结构| Tree
+    UI -->|查状态 / 听事件| State
+    Biz -->|查可用节点| State
+    ProjStore -->|创建写入 / 读取还原| Tree
+    StateStore -->|加载记忆 / 持久化切换| State
 ```
 
-### 为什么寻址用 `TopologyAddress` 而不是 `UUID v7`
+### 为什么拓扑寻址用 `TopologyAddress` 而不是 `UUID v7`
 
-- **查找更快、不占额外字典内存**：`TopologyAddress` 本身就带着每一层的物理序号（比如 `C1.L2.P5`），在树里找节点就是按序号直接取数组下标（1~5 步直达，四层全禁用时 1 步直达）；如果用 `UUID v7`，它只是一串时间戳加随机数，看不出在哪个柜哪一层，必须额外建一张全局大字典算哈希查表，体积翻倍、查找更慢。
-- **不用查树就能算关系**：只看两个 `TopologyAddress`，就能直接算出谁是谁的父节点、属不属于同一个柜体、按物理顺序怎么排队；`UUID v7` 做不到。
-- **位置天生稳定**：同一个物理工位无论什么时候加载项目，坐标永远是 `C1.L2.P5`，外部绑定的硬件通道和界面配置天然对齐。`UUID v7` 留给以后需要存数据库的“某次测试任务流水号”或“某颗被测品的历史记录 ID”，物理位置用坐标、历史流水用 `UUID v7`，各管各的。
+- **查找更快、不占额外字典内存**：`TopologyAddress` 自带每层物理序号（如 `C1.L2.P5`），在树里定位节点就是直接按序号取数组下标（1~5 步直达，四层全禁时 1 步直达），不用额外建一张大字典算哈希查表。
+- **不用查树就能算关系**：只看两个 `TopologyAddress` 就能直接算出父节点、判断归属、按物理前序排队；`UUID v7` 只是一串时间戳加随机数，看不出空间层级关系。
+- **位置天生稳定**：同一个物理工位无论什么时候加载，坐标永远是 `C1.L2.P5`。项目自身的 `Id`（或未来的测试流水记录）可以用 `UUID v7`，物理位置寻址用 `TopologyAddress`，各管各的。
 
 ---
 
-## 2. 结构规则与状态流转
+## 2. 六层结构与启停规则
 
 ### 2.1 六层定义
 
-| 层级 | 枚举值 | 性质 | 生成时能否整层裁掉 | 运行期能否单节点禁用 | 子节点数量 | 物理序号 |
+| 层级 | 枚举值 | 性质 | 创建项目时能否整层裁掉 | 运行期能否单节点禁用 | 子节点数量 | 物理序号 |
 |---|---|---|---|---|---|---|
 | 0（根） | `Project`（项目） | 逻辑管理根 | 不能（必选根） | 不能（恒启用） | 0 ~ 128 | 0（根无序号） |
 | 1 | `Cabinet`（柜体） | 物理位置 | 可以 | 可以 | 0 ~ 128 | 1 ~ 128 连续 |
@@ -68,28 +68,9 @@ flowchart LR
 | 4 | `Fixture`（治具位） | 物理位置 | 可以 | 可以 | 0 ~ 128 | 1 ~ 128 连续 |
 | 5（叶） | `Product`（产品位） | 物理位置 | 不能（必选叶） | 可以 | 恒为 0 | 1 ~ 128 连续 |
 
-### 2.2 构建期：决定中间四层留哪几层（生成后结构锁定）
+### 2.2 构建期：中间四层裁剪（项目创建后锁定）
 
-不同项目的硬件形态差别很大：大型老化房五层物理结构全有，小型桌面工装可能连机柜和治具都没有，项目下面直接就是一排产品位。
-
-因此，在**创建拓扑结构时**通过 `TopologyMiddleLevels` 选定本项目启用哪几个中间层（共 16 种组合）。被禁用的中间层直接从树里省掉，下一层直接挂到上一层下面：
-
-```mermaid
-flowchart LR
-    subgraph Full["四层全开 (All)"]
-        R1["Project (ROOT)"] --> C1["Cabinet (C1)"] --> L1["Layer (...L1)"] --> S1["Slot (...S1)"] --> F1["Fixture (...F1)"] --> P1["Product (...P1~P128)"]
-    end
-
-    subgraph Partial["只开柜体 + 层 (Cabinet | Layer)"]
-        R2["Project (ROOT)"] --> C2["Cabinet (C1)"] --> L2["Layer (C1.L1)"] --> P2["Product (C1.L1.P1~P128)"]
-    end
-
-    subgraph Direct["四层全禁用 (None，直挂项目)"]
-        R3["Project (ROOT)"] --> P3["Product (P1~P128)"]
-    end
-```
-
-对应的寻址坐标会自动省略被裁掉的层级，保持干净统一：
+创建项目拓扑时通过 `TopologyMiddleLevels` 选择启用哪些中间层（共 16 种组合）。被禁用的中间层直接从树里省掉，下一层直接挂到上一层下面；四层全部禁用时，产品位直接挂在项目根下：
 
 | 项目启用的中间层 | 实际挂载链路 | 产品位坐标示例 | 父坐标推导示例 |
 |---|---|---|---|
@@ -98,43 +79,26 @@ flowchart LR
 | `Fixture`（只开治具） | `项目 → 治具 → 产品` | `F2.P8` | `F2.P8` → `F2` → `ROOT` |
 | `None`（四层全禁用） | **`项目 → 产品`（直挂项目）** | **`P12`** | **`P12` → `ROOT`** |
 
-### 2.3 运行期：随时启用 / 禁用单个物理节点
+### 2.3 运行期：单节点动态启用 / 禁用（`TopologyState`）
 
-当项目把 `TopologyTree` 创建出来之后，证明物理世界里的机柜和工位排布已经定型——**不能再增删节点，也不能再禁用或启用整个层级**。运行期唯一会变的是**某个具体物理节点当前能不能用**（比如 2 号槽位断电检修、或者 3 号产品插座针歪了要屏蔽）。
+项目静态拓扑生成后不再变化；运行期的节点启停统一归 `TopologyState` 管理：
 
-每个节点身上有两个布尔状态，职责分明：
+- **自身开关 `IsSelfEnabled(address)`**：该节点自己有没有被单独点禁用（`Project` 根恒为 `true`）。
+- **实际有效状态 `IsEnabled(address)`**：只有**自己没被禁用，且头顶每一级祖先节点都没被禁用**时才为 `true`。
 
-| 属性 | 含义 |
-|---|---|
-| `IsSelfEnabled` | **自身开关**：这个节点自己有没有被单独点禁用（`Project` 根恒为 `true`）。 |
-| `IsEnabled` | **实际有效状态**：这个节点现在到底能不能用——只有**自己没被禁用，而且头顶上每一级父节点都没被禁用**时才为 `true`。 |
-
-### 四条底线
-
-1. **生成后物理结构绝不动**：`TopologyTree` 一旦建好，层级、节点数、父子关系和每个节点的 `TopologyAddress` 永远不变。
-2. **单节点禁用只停用、绝不改坐标和挂载位置**：运行期把 `C1.L2` 禁用，是为了让第 2 层下面的产品位暂停参与业务，不会把第 2 层的子节点往上提拔挂到 `C1` 下面（否则会导致编号重排、撞破 128 上限、硬件通道发错工位）。
-3. **父节点恢复启用时，绝不误开之前单独屏蔽的坏工位**：比如先单独禁用了坏插座 `C1.L1.P3`（`P3.IsSelfEnabled = false`），后来整柜停用 `C1`，等修好重新启用 `C1` 时，`C1` 下正常产品位自动恢复 `IsEnabled = true`，而 `P3` 因为自身开关仍是 `false`，继续保持禁用，绝不会误通电。
-4. **多线程并发读写安全**：业务线程随时无锁读 `IsEnabled` 和遍历启用工位；界面或运维线程随时调 `SetNodeEnabled` 改状态；事件通知在内部锁外触发，回调里查树或联动操作不会死锁。
+四条底线：
+1. **静态资源零污染**：改单节点启停只改 `TopologyState` 和动态禁用表，绝不改动 `TopologyTree` 和静态节点表。
+2. **禁用不改挂载和坐标**：把 `C1.L2` 禁用只是停用该层及其下属产品位，绝不把下属节点往上提拔合并。
+3. **恢复父节点绝不误开单独禁用的子节点**：比如先单独禁用了坏工位 `C1.L1.P3`，后来整柜禁用 `C1`；等重新启用 `C1` 时，正常工位自动恢复，而 `P3` 继续保持禁用，**除非手动对 `P3` 打开启用**。
+4. **重启持久记忆**：所有 `IsSelfEnabled == false` 的坐标实时落盘到 SQLite，软件重启加载后原样恢复禁用状态。
 
 ---
 
 ## 3. 核心层公开接口（`Anvil.Kernel.Topology`）
 
-整个模块不拆冗余的 `CabinetNode`、`LayerNode` 子类，收口为以下几个核心类型：
-
-### 3.1 层级枚举与中间层掩码
+### 3.1 静态拓扑资源：`TopologyAddress` / `TopologyNode` / `TopologyTree` / `TopologyBuilder`
 
 ```csharp
-public enum TopologyLevel : byte
-{
-    Project = 0,
-    Cabinet = 1,
-    Layer = 2,
-    Slot = 3,
-    Fixture = 4,
-    Product = 5,
-}
-
 [Flags]
 public enum TopologyMiddleLevels : byte
 {
@@ -145,166 +109,180 @@ public enum TopologyMiddleLevels : byte
     Fixture = 1 << 3,
     All = Cabinet | Layer | Slot | Fixture,
 }
-```
 
-`TopologyMiddleLevels` 只暴露中间四个可选物理层，从类型上直接杜绝误把 `Project` 或 `Product` 整层禁掉。
-
-### 3.2 寻址坐标：`TopologyAddress`
-
-不可变值类型，可直接用作 `Dictionary` 的 Key、支持按树的前序顺序比较大小、支持字符串解析与格式化（如 `"ROOT"`、`"P12"`、`"C1.L2.P5"`）：
-
-```csharp
 public readonly record struct TopologyAddress : IComparable<TopologyAddress>, ISpanParsable<TopologyAddress>
 {
     public static TopologyAddress Root => default;
-
     public TopologyLevel Level { get; }
     public bool IsRoot { get; }
-    public byte Index { get; }              // 当前层级物理序号 (1~128)，根节点为 0
-    public TopologyAddress? Parent { get; } // 自动跳过被禁用的中间层
+    public byte Index { get; }
+    public TopologyAddress? Parent { get; }
 
-    public byte Cabinet { get; }
-    public byte Layer { get; }
-    public byte Slot { get; }
-    public byte Fixture { get; }
-    public byte Product { get; }
-
-    // 自由组合创建（省掉的层级保持默认 0，存在的层级填 1~128）
     public static TopologyAddress Create(
         byte cabinet = 0, byte layer = 0, byte slot = 0, byte fixture = 0, byte product = 0);
-
-    // 常用快捷创建
-    public static TopologyAddress ForCabinet(byte cabinet);
-    public static TopologyAddress ForLayer(byte cabinet, byte layer);
-    public static TopologyAddress ForSlot(byte cabinet, byte layer, byte slot);
-    public static TopologyAddress ForFixture(byte cabinet, byte layer, byte slot, byte fixture);
-    public static TopologyAddress ForProduct(byte product); // 四层全禁用时直挂项目：P1..P128
+    public static TopologyAddress ForProduct(byte product); // 四层全禁直挂项目：P1..P128
     public static TopologyAddress ForProduct(byte cabinet, byte layer, byte slot, byte fixture, byte product);
 
     public TopologyAddress Child(TopologyLevel childLevel, byte index);
-    public bool HasLevel(TopologyLevel level);
     public bool MatchesLevels(TopologyMiddleLevels middleLevels);
-    public bool TryGetAncestor(TopologyLevel level, out TopologyAddress ancestor);
     public bool IsAncestorOf(TopologyAddress other);
-    public bool IsDescendantOf(TopologyAddress other);
-
-    public static TopologyAddress Parse(ReadOnlySpan<char> s, IFormatProvider? provider = null);
-    public static bool TryParse(ReadOnlySpan<char> s, IFormatProvider? provider, out TopologyAddress result);
 }
-```
 
-### 3.3 树节点与项目拓扑树：`TopologyNode` / `TopologyTree`
-
-```csharp
 public sealed class TopologyNode
 {
     public TopologyAddress Address { get; }
     public TopologyLevel Level { get; }
     public byte Index { get; }
-    public bool IsRoot { get; }
-    public bool IsLeaf { get; }
-
-    public bool IsSelfEnabled { get; }
-    public bool IsEnabled { get; }
-
     public TopologyNode? Parent { get; }
-    public ImmutableArray<TopologyNode> Children { get; } // 按 1..N 顺序排列，产品位为空
-    public int ChildCount { get; }
-
-    public bool TryGetChild(byte index, out TopologyNode? child);
-    public TopologyNode GetChild(byte index);
-    public IEnumerable<TopologyNode> GetAncestors();
-    public IEnumerable<TopologyNode> GetDescendants(TopologyLevel? targetLevel = null, bool enabledOnly = false);
+    public ImmutableArray<TopologyNode> Children { get; }
 }
-
-public readonly record struct TopologyNodeEnabledChangedEventArgs(
-    TopologyNode TargetNode,
-    bool IsSelfEnabled,
-    bool IsEnabled,
-    ImmutableArray<TopologyNode> EffectiveChangedNodes);
 
 public sealed class TopologyTree
 {
     public TopologyNode Root { get; }
     public TopologyMiddleLevels MiddleLevels { get; }
     public ImmutableArray<TopologyLevel> ActiveLevels { get; }
-
     public int TotalNodeCount { get; }
-    public int EnabledNodeCount { get; }
 
     public bool IsLevelEnabled(TopologyLevel level);
     public int GetNodeCount(TopologyLevel level);
-    public int GetEnabledNodeCount(TopologyLevel level);
-
     public bool Contains(TopologyAddress address);
     public bool TryGetNode(TopologyAddress address, out TopologyNode? node);
     public TopologyNode GetNode(TopologyAddress address);
 
-    // 运行期随时启用或禁用任意物理节点（不能对 Project 根调用；状态未变时返回 false）
-    public bool SetNodeEnabled(TopologyAddress address, bool enabled);
-    public event Action<TopologyTree, TopologyNodeEnabledChangedEventArgs>? NodeEnabledChanged;
-
-    public IEnumerable<TopologyNode> GetAllNodes(bool enabledOnly = false);
-    public IEnumerable<TopologyNode> GetNodes(TopologyLevel level, bool enabledOnly = false);
-    public IEnumerable<TopologyNode> GetDescendants(
-        TopologyAddress rootAddress, TopologyLevel? targetLevel = null, bool enabledOnly = false);
+    public IEnumerable<TopologyNode> GetAllNodes();
+    public IEnumerable<TopologyNode> GetNodes(TopologyLevel level);
+    public IEnumerable<TopologyNode> GetDescendants(TopologyAddress rootAddress, TopologyLevel? targetLevel = null);
     public IEnumerable<TopologyNode> GetAncestors(TopologyAddress address);
-
-    // 规则阵列快捷生成
-    public static TopologyTree CreateUniform(
-        int cabinets, int layersPerCabinet = 0, int slotsPerLayer = 0,
-        int fixturesPerSlot = 0, int productsPerFixture = 0);
 
     public static TopologyTree CreateUniform(
         TopologyMiddleLevels middleLevels, params ReadOnlySpan<int> countsPerChildLevel);
 }
+
+public sealed class TopologyBuilder
+{
+    public TopologyBuilder(TopologyMiddleLevels middleLevels = TopologyMiddleLevels.All);
+    public TopologyMiddleLevels MiddleLevels { get; }
+    public TopologyNodeBuilder Root { get; }
+
+    public TopologyNodeBuilder AddChild();
+    public TopologyBuilder AddChildren(int count, Action<TopologyNodeBuilder>? configure = null);
+    public TopologyTree Build();
+}
 ```
 
-### 3.4 构建器：`TopologyBuilder`
-
-不规则布局（如不同柜体层数不同，或者加载项目时某些工位初始就是禁用状态）统一走 `TopologyBuilder`，按顺序自动分配 `1..N` 连续序号，超限（`> 128`）或往产品位下挂子节点时当场报错拦截：
+### 3.2 动态单节点启停状态：`TopologyState`
 
 ```csharp
-// 例 1：四层全部禁用，16 个产品位直接挂在项目下 (P1..P16)
-var simpleTree = TopologyTree.CreateUniform(TopologyMiddleLevels.None, 16);
+public readonly record struct TopologyStateChangedEventArgs(
+    TopologyNode TargetNode,
+    bool IsSelfEnabled,
+    bool IsEnabled,
+    ImmutableArray<TopologyNode> EffectiveChangedNodes);
 
-// 例 2：只启用“柜体”和“层”，构建不规则树并预设初始禁用工位
-var builder = new TopologyBuilder(TopologyMiddleLevels.Cabinet | TopologyMiddleLevels.Layer);
-var cabinet1 = builder.AddChild();              // C1
-var layer1 = cabinet1.AddChild();               // C1.L1
-layer1.AddChild();                              // C1.L1.P1 (启用)
-layer1.AddChild(isEnabled: false);              // C1.L1.P2 (初始禁用)
+public sealed class TopologyState
+{
+    public TopologyState(
+        TopologyTree tree,
+        IEnumerable<TopologyAddress>? initialDisabled = null,
+        ILogger? logger = null);
 
-var layer2 = cabinet1.AddChild(isEnabled: false); // C1.L2 (整层初始禁用)
-layer2.AddChildren(4);                          // C1.L2.P1..P4 (受父层影响 IsEnabled 为 false)
+    public TopologyTree Tree { get; }
+    public int EnabledNodeCount { get; }
+    public int SelfDisabledCount { get; }
 
-var tree = builder.Build();                     // 结构从此锁定
+    public bool IsSelfEnabled(TopologyAddress address);
+    public bool IsEnabled(TopologyAddress address);
+    public int GetEnabledNodeCount(TopologyLevel level);
+
+    public bool SetEnabled(TopologyAddress address, bool enabled);
+    public ImmutableArray<TopologyAddress> GetSelfDisabledAddresses();
+
+    public IEnumerable<TopologyNode> GetEnabledNodes(TopologyLevel level);
+    public IEnumerable<TopologyNode> GetEnabledDescendants(
+        TopologyAddress rootAddress, TopologyLevel? targetLevel = null);
+
+    public event Action<TopologyState, TopologyStateChangedEventArgs>? StateChanged;
+}
 ```
 
 ---
 
-## 4. 外层模块怎么接入
+## 4. 持久化适配层设计（`Anvil.Persistence`，SQLite + Dapper）
 
-核心层保持纯粹，外部模块统一拿 `TopologyAddress` 和 `TopologyTree` 对接：
+### 4.1 SQLite 表结构（显式节点表 + 动静物理分表）
 
-- **项目配置与启动层**：新建或加载项目配置时，读取该项目启用的中间层（`TopologyMiddleLevels`）、各层节点数量以及上次保存的禁用节点列表，用 `TopologyBuilder` 生成 `TopologyTree` 交给项目持有。
-- **硬件映射层**：维护一张“物理位置 → 硬件通道/从站地址”的映射表（如 `Dictionary<TopologyAddress, ...>`），把拓扑坐标和 [硬件连接模块](connectivity.md) 里的通道关联起来，核心层两边完全解耦。
-- **业务模块**：调度测试或采集时，调 `tree.GetNodes(TopologyLevel.Product, enabledOnly: true)` 直接拿到所有当前可用的产品位（已禁用的父节点会整棵子树跳过）；订阅 `NodeEnabledChanged`，一旦某个正在待命或准备测试的位置被禁用，及时跳过或做业务收尾。
-- **UI 层**：
-  - 自己维护 `TopologyAddress` 到自定义显示名/备注的映射；
-  - 渲染节点时，`node.IsSelfEnabled` 用来显示该节点自身的启用开关状态，`node.IsEnabled` 用来决定该位置在界面上是否可用/置灰；
-  - 用户点击启用/禁用时调 `tree.SetNodeEnabled(address, enabled)`；收到 `NodeEnabledChanged` 回调后由 UI 层切回界面线程，读取 `EffectiveChangedNodes`（或对应节点的最新属性）刷新界面。
+每次打开连接自动开启 `PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;`，初始化库时开启 `WAL` 模式：
+
+| 表名 | 性质 | 主要字段 | 作用与约束 |
+|---|---|---|---|
+| `projects` | **静态表** | `id` (PK), `name`, `middle_levels` | 仅存项目 `Id`、`Name` 与创建时锁定的中间层掩码（`0..15`）。 |
+| `project_topology_nodes` | **静态表（显式节点）** | `(project_id, address)` (PK), `parent_address`, `level`, `local_index` | 树上每个节点存 1 行（含 `'ROOT'` 与全部物理节点）；自引用外键 + 项目外键 `ON DELETE CASCADE`；创建项目时单事务原子写入，之后永远只读，方便外部工具直观查看和其他业务表做外键关联。 |
+| `project_disabled_nodes` | **动态状态表** | `(project_id, address)` (PK) | **只存当前自身被禁用的物理节点坐标**；复合外键指向 `project_topology_nodes(project_id, address) ON DELETE CASCADE` 且禁止写入 `'ROOT'`；点禁用插入一行，**只有手动恢复启用才删除该行**。 |
+
+### 4.2 仓储接口与脏活兜底
+
+```csharp
+public sealed record ProjectSummary(string Id, string Name);
+public sealed record ProjectTopology(string Id, string Name, TopologyTree Tree);
+
+// 1. 静态项目拓扑仓储（只提供创建、查询、列表与删除，不提供修改拓扑结构接口）
+public interface IProjectTopologyStore
+{
+    Task CreateAsync(string id, string name, TopologyTree tree, CancellationToken cancellationToken = default);
+    Task<ProjectTopology?> TryGetAsync(string id, CancellationToken cancellationToken = default);
+    Task<ProjectTopology> GetAsync(string id, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ProjectSummary>> ListAsync(CancellationToken cancellationToken = default);
+    Task<bool> DeleteAsync(string id, CancellationToken cancellationToken = default);
+}
+
+// 2. 动态单节点禁用仓储（持久化启停变更并与内存 TopologyState 串行同步）
+public interface ITopologyStateStore
+{
+    Task<TopologyState> LoadStateAsync(
+        string projectId, TopologyTree tree, CancellationToken cancellationToken = default);
+
+    Task<bool> SetNodeEnabledAsync(
+        string projectId, TopologyState state, TopologyAddress address, bool enabled,
+        CancellationToken cancellationToken = default);
+}
+```
+
+适配层内部已收口的脏活：
+- **Dapper 坐标转换**：内置 `TopologyAddressTypeHandler`，参数与字段自动按规范坐标字符串（如 `"C1.L2.P5"`）读写。
+- **防手改数据库脏数据**：`GetAsync` 从 `project_topology_nodes` 读出所有行后，重新通过 `TopologyBuilder` 严格校验 `ROOT` 唯一性、层级掩码匹配、`1..N` 连续不跳号、不超 128 及无孤儿断链行；`LoadStateAsync` 校验所有禁用坐标必须属于该树物理节点。一旦 `.db` 文件被外部工具改坏，当场抛出 `InvalidDataException` 拦截。
+- **落盘与内存并发一致**：`SqliteTopologyStateStore.SetNodeEnabledAsync` 内部用异步门闩把 SQLite 增删和内存 `state.SetEnabled` 串行绑定，多线程同时切换工位时数据库与内存绝不偏离。
+
+### 4.3 典型使用流程
+
+```csharp
+var db = new SqliteTopologyDatabase("Data Source=anvil.db");
+await db.InitializeAsync(ct);
+
+var projectStore = new SqliteProjectTopologyStore(db);
+var stateStore = new SqliteTopologyStateStore(db);
+
+// 1. 新建项目：静态拓扑一次性入库（写完锁定）
+var projectId = Guid.CreateVersion7().ToString();
+var tree = TopologyTree.CreateUniform(TopologyMiddleLevels.Cabinet | TopologyMiddleLevels.Layer, 2, 4, 16);
+await projectStore.CreateAsync(projectId, "高温老化项目A", tree, ct);
+
+// 2. 打开项目：分别加载静态拓扑树与上次记住的动态启停状态
+var project = await projectStore.GetAsync(projectId, ct);
+var state = await stateStore.LoadStateAsync(project.Id, project.Tree, ct);
+
+// 3. 运行中随时禁用坏工位（写入 project_disabled_nodes，重启依然记住，直到手动设为 true 才恢复）
+await stateStore.SetNodeEnabledAsync(project.Id, state, TopologyAddress.Parse("C1.L2.P5"), enabled: false, ct);
+```
 
 ---
 
-## 5. 本期已确认范围
+## 5. 本期范围
 
-- **本期包含**：
-  - 六层拓扑定义与单父节点 `0 ~ 128` 连续不跳号约束（产品位子节点恒为 `0`）；
-  - 构建期中间四层自由裁剪（含四层全禁用时产品位直挂项目 `P1 ~ P128`），生成后物理结构不可变；
-  - 自适应全部 16 种裁剪组合的 `TopologyAddress`（含字符串格式化、解析与上下级推导）；
-  - 全五层物理节点的运行期动态单节点启用/禁用（线程安全、级联生效、恢复父节点不误开单独禁用的子节点、变更事件通知）及完整单元测试。
-- **本期不做**：
-  - 拓扑树生成后的动态增删节点或动态切换层级裁剪（物理结构有变时需按新项目配置重新构建拓扑树）；
-  - 拓扑与启停状态的持久化读写（JSON / 数据库存档归外层项目配置模块）；
-  - 硬件通道映射与界面显示名称管理（归外层模块按 `TopologyAddress` 关联）。
+- **本期已实现**：
+  - 核心层纯静态六层物理拓扑树（支持构建期中间四层自由裁剪、四层全禁直挂项目、`1..128` 连续不跳号与紧凑寻址坐标 `TopologyAddress`）；
+  - 核心层独立动态启停状态 `TopologyState`（全五层物理节点随时启停、父子级联、恢复父节点不误开单独禁用子节点、无锁读取与变更事件）；
+  - `Anvil.Persistence`（`SQLite + Dapper`）持久化适配层（`Id + Name` 项目主表、显式静态节点表、独立动态禁用记忆表、防篡改重建校验与并发同步）。
+- **本期不触碰**：
+  - 硬件通道绑定与具体硬件通信（与 `Anvil.Hardware` 完全解耦）；
+  - 项目静态拓扑创建后的结构改写（物理结构不变）。

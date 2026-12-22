@@ -1,6 +1,13 @@
 # Anvil
 
-架构和当前进度见 [Docs/Architecture/overview.md](Docs/Architecture/overview.md)，协作约束见 [AGENTS.md](AGENTS.md)。
+## 文档入口
+
+| 文档 | 说明 |
+|---|---|
+| [架构与当前进度](Docs/Architecture/overview.md) | 六边形架构边界与模块进度 |
+| [硬件连接模块设计](Docs/Modules/connectivity.md) | 连接内核状态机与串口 / TCP 通道设计 |
+| [硬件连接 — 前端（UI）对接说明](Docs/Modules/connectivity-ui.md) | 前端组接入 `IConnection` 的字段、状态按钮、线程与无硬件 Mock 指南 |
+| [开发与协作约束](AGENTS.md) | 架构红线、代码规范与文档规矩 |
 
 ## 代码放哪
 

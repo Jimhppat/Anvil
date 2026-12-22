@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 核心层（第 2、3 节）与串口 / TCP 通用通道（第 4 节）已实现；厂商 SDK、UI 层、启动程序未开始 |
+| 状态 | 核心层（第 2、3 节）与串口 / TCP 通用通道（第 4 节）已实现；[前端对接文档](connectivity-ui.md) 已就绪，待前端组接入 |
 | 日期 | 2026-12-22 |
 | 技术栈 | .NET 10 / C# 14 |
 | 架构 | 六边形架构（端口与适配器） |
@@ -209,20 +209,9 @@ public sealed class ManagedConnection<TSession> : IConnection, IAsyncDisposable
 
 ## 5. UI 层（自己贴名字标签，只接 `IConnection`）
 
-核心层不存编号和显示名，UI 层用一个小条目把外部配置的显示名和 `IConnection` 配对起来，完全不碰串口、网口和厂商 SDK：
+UI 层**只引用 `Anvil.Kernel`**，通过小条目把配置里的显示名和 `IConnection` 配对展示，完全不碰 `Anvil.Hardware` 的串口、网口或厂商 SDK。
 
-```csharp
-// UI 侧的展示条目：名称来自配置，连接能力来自核心层
-public sealed record ChannelItem(string DisplayName, IConnection Connection);
-```
-
-- **显示内容**：连接管理界面绑定一组 `ChannelItem`，每条通道显示 `DisplayName`、当前状态（`State`）、重试次数（`WaitingToRetry` 时显示 `RetryCount`）和最近报错（`LastError`）。总线上某个从站是否掉电或无响应，由具体业务界面或读写报错提示，不和通道通断混在一起。
-- **按钮控制**：
-  - `Disconnected`：可点“连接”。
-  - `Connecting`、`Connected`、`WaitingToRetry`：可点“断开”。
-  - `Disconnecting`：按钮置灰，等断开完成。
-  - `Faulted`：提示错误原因，可点“重新连接”或“断开”。
-- **界面刷新**：界面打开时直接读取每条 `Connection` 的当前属性渲染，并订阅 `Connection.StateChanged` 事件（关页面时取消订阅）；回调里由 UI 层自己切回界面线程刷新，核心层不管 UI 线程。
+完整的字段取值规则、6 种状态按钮对照表、线程切换注意事项及无硬件 Mock 联调代码，统一见 **[硬件连接模块 — 前端（UI）对接说明](connectivity-ui.md)**。
 
 ---
 

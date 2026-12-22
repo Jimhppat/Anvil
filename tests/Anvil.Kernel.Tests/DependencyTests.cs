@@ -5,7 +5,6 @@ namespace Anvil.Kernel.Tests;
 
 public class DependencyTests
 {
-    // 核心不依赖外部：除 .NET 自带程序集外，只允许轻量的日志抽象。
     [Fact]
     public void Kernel_only_references_the_runtime_and_logging_abstractions()
     {

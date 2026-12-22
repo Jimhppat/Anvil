@@ -21,3 +21,9 @@ Desktop.ini
 
 # Logs
 *.log
+
+# .NET build output
+bin/
+obj/
+TestResults/
+*.user

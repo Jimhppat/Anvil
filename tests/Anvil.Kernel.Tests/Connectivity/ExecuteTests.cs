@@ -129,4 +129,69 @@ public class ExecuteTests
 
         Assert.Same(session, await h.Connection.ExecuteAsync((s, _) => Task.FromResult(s), TestToken));
     }
+
+    [Fact]
+    public async Task Loss_report_cancels_running_operation_before_closing_and_reconnecting()
+    {
+        await using var h = new ConnectionHarness();
+        var session = await h.ConnectAsync();
+        var started = TestSignals.Create();
+        var cancelled = TestSignals.Create();
+        var allowExit = TestSignals.Create();
+        var operation = h.Connection.ExecuteAsync(
+            async (_, token) =>
+            {
+                await using var registration = token.Register(() => cancelled.TrySetResult());
+                started.TrySetResult();
+                await allowExit.Task;
+                token.ThrowIfCancellationRequested();
+            },
+            TestToken);
+
+        await started.Task.Guarded();
+        session.ReportLost("心跳超时");
+        await cancelled.Task.Guarded();
+        Assert.False(session.IsDisposed);
+
+        allowExit.SetResult();
+        await Assert.ThrowsAsync<IOException>(() => operation);
+        await h.WaitForAsync(ConnectionState.WaitingToRetry);
+        Assert.True(session.IsDisposed);
+
+        h.Time.Advance(TimeSpan.FromSeconds(1));
+        await h.WaitForAsync(ConnectionState.Connected);
+    }
+
+    [Fact]
+    public async Task Classifier_throwing_during_execute_preserves_original_error_and_faults_channel()
+    {
+        var faulted = TestSignals.Create();
+        await using var connection = new ManagedConnection<FakeSession>(
+            new ConnectionPolicy(),
+            (lost, _) => Task.FromResult(new FakeSession(lost)),
+            _ => throw new InvalidOperationException("分类器崩了"));
+        var connected = TestSignals.Create();
+        connection.StateChanged += c =>
+        {
+            if (c.State == ConnectionState.Connected)
+            {
+                connected.TrySetResult();
+            }
+            else if (c.State == ConnectionState.Faulted)
+            {
+                faulted.TrySetResult();
+            }
+        };
+
+        connection.Connect();
+        await connected.Task.Guarded();
+
+        var original = new TimeoutException("原始读写错误");
+        var thrown = await Assert.ThrowsAsync<TimeoutException>(
+            () => connection.ExecuteAsync((_, _) => throw original, TestToken));
+
+        Assert.Same(original, thrown);
+        await faulted.Task.Guarded();
+        Assert.Equal("分类器崩了", connection.LastError);
+    }
 }

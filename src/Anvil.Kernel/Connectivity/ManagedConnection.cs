@@ -12,6 +12,7 @@ public sealed class ManagedConnection<TSession> : IConnection, IAsyncDisposable
     private readonly Func<Exception, ErrorKind> _classifyError;
     private readonly ILogger _logger;
     private readonly TimeProvider _time;
+    private readonly StateEvents _events;
 
     // 保护下面所有可变状态；持锁时不调用外部代码。
     private readonly Lock _gate = new();
@@ -20,7 +21,7 @@ public sealed class ManagedConnection<TSession> : IConnection, IAsyncDisposable
     private string? _lastError;
     private SessionLink<TSession>? _link;
     private Task _run = Task.CompletedTask;
-    private CancellationTokenSource _stop = new();
+    private CancellationTokenSource? _stop;
     private bool _connectAfterDisconnect;
     private bool _disposed;
 
@@ -35,15 +36,21 @@ public sealed class ManagedConnection<TSession> : IConnection, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentNullException.ThrowIfNull(openAsync);
         ArgumentNullException.ThrowIfNull(classifyError);
+        policy.Validate();
 
         _policy = policy;
         _openAsync = openAsync;
         _classifyError = classifyError;
         _logger = logger ?? NullLogger.Instance;
         _time = time ?? TimeProvider.System;
+        _events = new StateEvents(this, _logger);
     }
 
-    public event Action<IConnection>? StateChanged;
+    public event Action<IConnection>? StateChanged
+    {
+        add => _events.Changed += value;
+        remove => _events.Changed -= value;
+    }
 
     public ConnectionState State
     {
@@ -80,7 +87,7 @@ public sealed class ManagedConnection<TSession> : IConnection, IAsyncDisposable
             StartRun();
         }
 
-        Publish(ConnectionState.Connecting);
+        _events.Flush();
     }
 
     public Task DisconnectAsync(CancellationToken cancellationToken = default) =>
@@ -132,7 +139,7 @@ public sealed class ManagedConnection<TSession> : IConnection, IAsyncDisposable
     // 调用方须持有 _gate。
     private void StartRun()
     {
-        _state = ConnectionState.Connecting;
+        SetState(ConnectionState.Connecting);
         _retryCount = 0;
         _lastError = null;
         _connectAfterDisconnect = false;
@@ -147,7 +154,6 @@ public sealed class ManagedConnection<TSession> : IConnection, IAsyncDisposable
     {
         Task run;
         CancellationTokenSource? stop = null;
-        ConnectionState state;
 
         lock (_gate)
         {
@@ -169,17 +175,15 @@ public sealed class ManagedConnection<TSession> : IConnection, IAsyncDisposable
                     break;
 
                 default:
-                    _state = ConnectionState.Disconnecting;
+                    SetState(ConnectionState.Disconnecting);
                     _link?.BeginClose();
                     stop = _stop;
                     run = _run;
                     break;
             }
-
-            state = _state;
         }
 
-        Publish(state);
+        _events.Flush();
         stop?.CancelInBackground(_logger);
         return run;
     }
@@ -202,7 +206,7 @@ public sealed class ManagedConnection<TSession> : IConnection, IAsyncDisposable
                 // 先计时再通知，避免通知耗时拉长等待。
                 var wait = Task.Delay(delay, _time, stop);
                 _logger.LogWarning(failure.Exception, "通道不可用：{Error}，{Delay} 后重连", failure.Message, delay);
-                Publish(ConnectionState.WaitingToRetry);
+                _events.Flush();
                 await wait.ConfigureAwait(false);
 
                 if (!TryBeginConnecting())
@@ -210,7 +214,7 @@ public sealed class ManagedConnection<TSession> : IConnection, IAsyncDisposable
                     break;
                 }
 
-                Publish(ConnectionState.Connecting);
+                _events.Flush();
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
@@ -241,7 +245,7 @@ public sealed class ManagedConnection<TSession> : IConnection, IAsyncDisposable
         {
             if (TryBeginConnected(link))
             {
-                Publish(ConnectionState.Connected);
+                _events.Flush();
             }
 
             return await link.Lost.WaitAsync(stop).ConfigureAwait(false);
@@ -268,9 +272,9 @@ public sealed class ManagedConnection<TSession> : IConnection, IAsyncDisposable
             }
 
             _link = link;
-            _state = ConnectionState.Connected;
             _retryCount = 0;
             _lastError = null;
+            SetState(ConnectionState.Connected);
             return true;
         }
     }
@@ -287,10 +291,10 @@ public sealed class ManagedConnection<TSession> : IConnection, IAsyncDisposable
                 return false;
             }
 
-            _state = ConnectionState.WaitingToRetry;
             _retryCount++;
             _lastError = failure.Message;
             delay = _policy.GetRetryDelay(_retryCount);
+            SetState(ConnectionState.WaitingToRetry);
             return true;
         }
     }
@@ -304,20 +308,21 @@ public sealed class ManagedConnection<TSession> : IConnection, IAsyncDisposable
                 return false;
             }
 
-            _state = ConnectionState.Connecting;
+            SetState(ConnectionState.Connecting);
             return true;
         }
     }
 
     private void FinishRun(ChannelFailure? failure)
     {
-        ConnectionState state;
+        var faulted = false;
         lock (_gate)
         {
             if (_state != ConnectionState.Disconnecting)
             {
-                _state = ConnectionState.Faulted;
                 _lastError = failure?.Message;
+                SetState(ConnectionState.Faulted);
+                faulted = true;
             }
             else if (_connectAfterDisconnect)
             {
@@ -327,40 +332,28 @@ public sealed class ManagedConnection<TSession> : IConnection, IAsyncDisposable
             {
                 SetDisconnected();
             }
-
-            state = _state;
         }
 
-        if (state == ConnectionState.Faulted)
+        if (faulted)
         {
             _logger.LogError(failure?.Exception, "通道故障，停止重试：{Error}", failure?.Message);
         }
 
-        Publish(state);
+        _events.Flush();
     }
 
     // 调用方须持有 _gate。
     private void SetDisconnected()
     {
-        _state = ConnectionState.Disconnected;
         _retryCount = 0;
         _lastError = null;
+        SetState(ConnectionState.Disconnected);
     }
 
-    private void Publish(ConnectionState state)
+    // 调用方须持有 _gate。
+    private void SetState(ConnectionState state)
     {
-        _logger.LogInformation("通道状态：{State}", state);
-
-        foreach (var handler in Delegate.EnumerateInvocationList(StateChanged))
-        {
-            try
-            {
-                handler(this);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "状态变化的处理方抛出异常");
-            }
-        }
+        _state = state;
+        _events.Enqueue(state);
     }
 }

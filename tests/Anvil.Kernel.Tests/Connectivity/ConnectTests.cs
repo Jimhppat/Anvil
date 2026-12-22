@@ -271,11 +271,61 @@ public class ConnectTests
     }
 
     [Fact]
+    public async Task Null_session_from_open_faults_cleanly()
+    {
+        await using var h = new ConnectionHarness();
+        h.Open = (_, _) => Task.FromResult<FakeSession>(null!);
+
+        h.Connection.Connect();
+
+        await h.WaitForAsync(ConnectionState.Faulted);
+        Assert.Contains("空对象", h.Connection.LastError);
+    }
+
+    [Fact]
+    public async Task State_notifications_never_run_out_of_order()
+    {
+        var logs = new List<string>();
+        await using var connection = new ManagedConnection<FakeSession>(
+            new ConnectionPolicy(),
+            (lost, _) => Task.FromResult(new FakeSession(lost)),
+            _ => ErrorKind.OperationFailed,
+            logger: new RecordingLogger(logs));
+        var connected = TestSignals.Create();
+        connection.StateChanged += c =>
+        {
+            // 故意拖慢首次通知，制造后台先连上的竞态。
+            if (logs.Count == 1)
+            {
+                Thread.SpinWait(50_000);
+            }
+
+            if (c.State == ConnectionState.Connected)
+            {
+                connected.TrySetResult();
+            }
+        };
+
+        connection.Connect();
+        await connected.Task.Guarded();
+
+        Assert.Equal(["通道状态：Connecting", "通道状态：Connected"], logs);
+    }
+
+    [Fact]
     public void Invalid_policy_is_rejected()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new ConnectionPolicy { ConnectTimeout = TimeSpan.Zero });
         Assert.Throws<ArgumentOutOfRangeException>(() => new ConnectionPolicy { InitialRetryDelay = TimeSpan.Zero });
         Assert.Throws<ArgumentOutOfRangeException>(() => new ConnectionPolicy { MaxRetryDelay = TimeSpan.MaxValue });
         Assert.Throws<ArgumentOutOfRangeException>(() => new ConnectionPolicy { MaxRetries = -1 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ManagedConnection<FakeSession>(
+            new ConnectionPolicy
+            {
+                InitialRetryDelay = TimeSpan.FromSeconds(10),
+                MaxRetryDelay = TimeSpan.FromSeconds(5),
+            },
+            (lost, _) => Task.FromResult(new FakeSession(lost)),
+            _ => ErrorKind.OperationFailed));
     }
 }

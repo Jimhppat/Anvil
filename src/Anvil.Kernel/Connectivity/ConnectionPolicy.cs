@@ -24,8 +24,15 @@ public sealed record ConnectionPolicy
         }
     }
 
-    internal TimeSpan GetRetryDelay(int retry) => TimeSpan.FromTicks(
-        (long)Math.Min(InitialRetryDelay.Ticks * Math.Pow(2, retry - 1), MaxRetryDelay.Ticks));
+    internal TimeSpan GetRetryDelay(int retry)
+    {
+        Validate();
+        return TimeSpan.FromTicks(
+            (long)Math.Min(InitialRetryDelay.Ticks * Math.Pow(2, retry - 1), MaxRetryDelay.Ticks));
+    }
+
+    internal void Validate() =>
+        ArgumentOutOfRangeException.ThrowIfLessThan(MaxRetryDelay, InitialRetryDelay, nameof(MaxRetryDelay));
 
     // 上限是 .NET 定时器能接受的最大值。
     private static TimeSpan Positive(

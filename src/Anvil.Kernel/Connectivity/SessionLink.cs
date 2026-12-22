@@ -31,9 +31,15 @@ internal sealed class SessionLink<TSession>(
 
         try
         {
-            _session = await openAsync(
+            var session = await openAsync(
                 reason => _lost.TrySetResult(new ChannelFailure(ErrorKind.ChannelTransient, reason, null)),
                 linked.Token).ConfigureAwait(false);
+            if (session is null)
+            {
+                return new ChannelFailure(ErrorKind.ChannelPermanent, "打开会话返回了空对象。", null);
+            }
+
+            _session = session;
             return null;
         }
         catch (Exception ex) when (stop.IsCancellationRequested)
@@ -53,10 +59,7 @@ internal sealed class SessionLink<TSession>(
         catch (Exception ex)
         {
             // 打开时的 OperationFailed 按临时问题重试。
-            var kind = classifyError(ex) == ErrorKind.ChannelPermanent
-                ? ErrorKind.ChannelPermanent
-                : ErrorKind.ChannelTransient;
-            return new ChannelFailure(kind, ex.Message, ex);
+            return Classify(ex, opening: true);
         }
     }
 
@@ -132,13 +135,35 @@ internal sealed class SessionLink<TSession>(
         }
         catch (Exception ex) when (IsUsable)
         {
-            var kind = classifyError(ex);
-            if (kind != ErrorKind.OperationFailed)
+            var failure = Classify(ex, opening: false);
+            if (failure is not null)
             {
-                _lost.TrySetResult(new ChannelFailure(kind, ex.Message, ex));
+                _lost.TrySetResult(failure);
             }
 
             throw;
+        }
+    }
+
+    private ChannelFailure? Classify(Exception ex, bool opening)
+    {
+        try
+        {
+            var kind = classifyError(ex);
+            if (!opening && kind == ErrorKind.OperationFailed)
+            {
+                return null;
+            }
+
+            return new ChannelFailure(
+                kind == ErrorKind.ChannelPermanent ? ErrorKind.ChannelPermanent : ErrorKind.ChannelTransient,
+                ex.Message,
+                ex);
+        }
+        catch (Exception classifierError)
+        {
+            logger.LogError(classifierError, "错误分类器抛出异常");
+            return new ChannelFailure(ErrorKind.ChannelPermanent, classifierError.Message, classifierError);
         }
     }
 

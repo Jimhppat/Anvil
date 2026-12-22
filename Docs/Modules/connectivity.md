@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 核心层（第 2、3 节）已实现；硬件适配层、UI 层、启动程序未开始 |
+| 状态 | 核心层（第 2、3 节）与串口 / TCP 通用通道（第 4 节）已实现；厂商 SDK、UI 层、启动程序未开始 |
 | 日期 | 2026-12-22 |
 | 技术栈 | .NET 10 / C# 14 |
 | 架构 | 六边形架构（端口与适配器） |
@@ -175,31 +175,35 @@ public sealed class ManagedConnection<TSession> : IConnection, IAsyncDisposable
 
 ## 4. 硬件适配层（具体怎么连硬件）
 
-### 4.1 常见通道各自管什么
+通用字节流通道代码在 `src/Anvil.Hardware/Channels`，内部直接组合 `ManagedConnection<TSession>`，核心层代码一行不改。
 
-| 通道适配器 | 会话 `TSession` 里面包什么 | 怎么发现断线 | 典型错误分类 |
+### 4.1 已实现的通用字节流通道
+
+`SerialChannel` 和 `TcpChannel` 都实现统一的 `IByteChannel`：
+- **朝向 UI / 启动程序**：暴露 `IConnection Connection` 和 `IAsyncDisposable`，只管连接、断开、状态展示和退出释放。
+- **朝向设备协议代码**：提供 `ExchangeAsync`（以及 `ByteFrames` 的定长收发 `ExchangeBytesAsync`、按结束符收发 `ExchangeUntilAsync`）。把串口换成网口串口服务器透传时，上面的协议代码一行不用改。
+
+| 通道适配器 | 配置与底层实现 | 关键行为 | 错误三分类 |
 |---|---|---|---|
-| 串口 / RS-485 总线 | 打开后的串口 / Modbus 主站会话 | 读写报端口错误（或系统串口断开） | 端口错误/拔线 → `ChannelTransient`<br>参数错/无权限 → `ChannelPermanent`<br>单个从站没回包 → `OperationFailed` |
-| TCP / 网关 | `TcpClient` / 协议客户端 + 可选心跳 | 读写报网络错，或心跳超时调 `reportLost` | 连不上/断网/心跳超时 → `ChannelTransient`<br>地址格式错/设备不匹配 → `ChannelPermanent`<br>单从站业务报错 → `OperationFailed` |
-| 厂商 SDK | SDK 会话句柄（同步阻塞接口包成异步） | 调用报错，或 SDK 断线回调调 `reportLost` | 离线/总线忙 → `ChannelTransient`<br>缺驱动/授权失败 → `ChannelPermanent`<br>单次指令执行失败 → `OperationFailed` |
+| `SerialChannel`<br>（串口 / RS-485 总线） | `SerialChannelOptions`（COM 口、波特率、数据/校验/停止位、单次超时、帧间隔 `InterFrameDelay`） | 发前自动排空残留旧字节；连续收发之间按 `InterFrameDelay` 补足总线静默间隔 | 拔线 `IOException`、COM 口暂不存在或驱动未释放 `UnauthorizedAccessException` → `ChannelTransient`<br>参数非法 / 平台不支持 → `ChannelPermanent`<br>单从站 `TimeoutException` / 帧超限 `InvalidDataException` → `OperationFailed` |
+| `TcpChannel`<br>（网口 / 网关） | `TcpChannelOptions`（`Host`、`Port`、单次超时、`NoDelay`、系统层 `KeepAliveInterval`） | 默认关 Nagle 降低小报文延迟；开启系统 TCP Keep-Alive；发前排空残留字节并探测对端是否已断开；读到 `0` 字节立即判定对端断开 | 连不上 / 断网 / 对端关闭连接 → `ChannelTransient`<br>参数或套接字协议不支持 / 权限拒绝 → `ChannelPermanent`<br>单次 `TimeoutException` / 帧超限 `InvalidDataException` → `OperationFailed` |
+| 厂商 SDK<br>（按需接入） | SDK 会话句柄（同步阻塞接口包成异步） | 调用报错，或 SDK 断线回调调 `reportLost` | 离线/总线忙 → `ChannelTransient`<br>缺驱动/授权失败 → `ChannelPermanent`<br>单次指令执行失败 → `OperationFailed` |
 
-### 4.2 写适配器只要做好 4 件事
+### 4.2 多硬件、多条总线怎么用
 
-并发锁、状态机、重连循环、关闭防撞车都已经由 `ManagedConnection<TSession>` 兜底，写适配器只关注硬件本身：
+通道类内部**没有任何全局静态状态**，按物理连接直接 `new` 多份即可：
+
+- **多条独立通道 / 多条总线**：有几条物理线就创建几个通道实例（比如 `COM3` 一个 `SerialChannel`、`COM4` 一个 `SerialChannel`、`192.168.1.10:502` 一个 `TcpChannel`）。每条通道各自持有独立的 `ManagedConnection`，一条拔线重连不会阻塞或拖慢其他通道。
+- **一条总线挂多个硬件（多从站）**：同一根 RS-485 总线（或同一个 TCP 网关）只创建 **1 个** 通道实例，同时注入给这条线上的各个从站设备适配器（如温控表走从站 1、电机走从站 2）。`ExchangeAsync` 内部自动串行排队防撞车；某个从站掉电超时只报 `TimeoutException`（`OperationFailed`），绝不断开整条总线。
+
+### 4.3 以后扩写新适配器（如厂商 SDK）只要做好 4 件事
+
+并发锁、状态机、重连循环、关闭防撞车都已经由 `ManagedConnection<TSession>` 兜底，写新适配器只关注硬件本身：
 
 1. **打开和清理干净**：`openAsync` 要响应 `CancellationToken`，打开中途失败把半成品句柄关掉，打开时读取最新配置，并且关掉 SDK 自带的自动重连（重连统一归核心层管）。`TSession.DisposeAsync` 要能安全重复调用、不卡死。
 2. **报错分类准确**：按 `ErrorKind` 分清“整条通道断了”和“单个从站超时”——某个从站号没回复只返 `OperationFailed`，绝不把同总线上的其他正常从站拖下水。
 3. **有被动断线就通知，没有不硬造**：TCP 心跳或厂商 SDK 如果能主动察觉断线，调一下传入的 `reportLost("原因")` 即可；纯 RS-485 串口如果没有独立的物理心跳，不用硬造假心跳，读写碰到端口错误自然会触发重连。
-4. **读写和打开都要能被取消**：核心层会一直等它们退出，才敢关端口和开新连接，不会强行关闭。底层接口不理会 `CancellationToken` 的（比如某些串口读取），适配器要自己设读写超时或在取消时打断它，否则断开会卡在 `Disconnecting`。传给 `ExecuteAsync` 的操作里不要再调 `ExecuteAsync`，也不要等断开完成。
-
-### 4.3 一条总线挂多个从站时，代码怎么拆
-
-不要把一条总线和下面所有设备的业务塞进同一个大类，拆成两小块最清楚：
-
-- **通道适配器**（如 `Rs485BusChannel`）：内部包着 `ManagedConnection<SerialSession>`，对外提供两个东西——把 `IConnection` 露给 UI 管通断；给业务适配层提供带串行排队的收发方法（内部直接走 `ExecuteAsync`）。
-- **从站业务适配器**（如 `TemperatureReader` 走从站 1、`MotorController` 走从站 2）：各自实现自己的业务接口，注入同一条通道适配器，发请求时带上各自的 `SlaveId`。
-
-业务代码可以顺手看一眼 `IConnection.State` 给界面提示，但不能假定“已连接就一定成功”，每次读写照常处理失败。
+4. **读写和打开都要能被取消**：核心层会一直等它们退出，才敢关端口和开新连接，不会强行关闭。底层接口不理会 `CancellationToken` 的，适配器要自己设读写超时或在取消时打断它，否则断开会卡在 `Disconnecting`。传给 `ExecuteAsync` 的操作里不要再调 `ExecuteAsync`，也不要等断开完成。
 
 ---
 

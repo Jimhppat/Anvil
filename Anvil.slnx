@@ -1,10 +1,12 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/Anvil.Application/Anvil.Application.csproj" />
     <Project Path="src/Anvil.Hardware/Anvil.Hardware.csproj" />
     <Project Path="src/Anvil.Kernel/Anvil.Kernel.csproj" />
     <Project Path="src/Anvil.Persistence/Anvil.Persistence.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Anvil.Application.Tests/Anvil.Application.Tests.csproj" />
     <Project Path="tests/Anvil.Hardware.Tests/Anvil.Hardware.Tests.csproj" />
     <Project Path="tests/Anvil.Kernel.Tests/Anvil.Kernel.Tests.csproj" />
     <Project Path="tests/Anvil.Persistence.Tests/Anvil.Persistence.Tests.csproj" />

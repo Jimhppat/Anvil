@@ -1,9 +1,7 @@
+using Anvil.Application.Topology;
 using Anvil.Kernel.Topology;
 
 namespace Anvil.Persistence.Topology;
-
-/// <summary>项目轻量摘要信息（仅含 Id 与 Name）。</summary>
-public sealed record ProjectSummary(string Id, string Name);
 
 /// <summary>项目的完整静态拓扑资源。</summary>
 public sealed record ProjectTopology(string Id, string Name, TopologyTree Tree);
@@ -25,7 +23,7 @@ public interface IProjectTopologyStore
         string id,
         CancellationToken cancellationToken = default);
 
-    Task<IReadOnlyList<ProjectSummary>> ListAsync(
+    Task<IReadOnlyList<ProjectListItem>> ListAsync(
         CancellationToken cancellationToken = default);
 
     Task<bool> DeleteAsync(

@@ -10,9 +10,10 @@ public sealed class SqliteTopologyDatabase
 {
     private const string SchemaSql = """
         CREATE TABLE IF NOT EXISTS projects (
-            id            TEXT    NOT NULL PRIMARY KEY,
-            name          TEXT    NOT NULL,
-            middle_levels INTEGER NOT NULL CHECK (middle_levels BETWEEN 0 AND 15)
+            id                     TEXT    NOT NULL PRIMARY KEY,
+            name                   TEXT    NOT NULL,
+            middle_levels          INTEGER NOT NULL CHECK (middle_levels BETWEEN 0 AND 15),
+            control_groups_created INTEGER NOT NULL DEFAULT 0 CHECK (control_groups_created IN (0, 1))
         );
 
         CREATE TABLE IF NOT EXISTS project_topology_nodes (
@@ -41,6 +42,38 @@ public sealed class SqliteTopologyDatabase
             FOREIGN KEY (project_id, address)
                 REFERENCES project_topology_nodes(project_id, address) ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS project_control_groups (
+            project_id TEXT    NOT NULL,
+            id         TEXT    NOT NULL,
+            name       TEXT    NOT NULL,
+            sort_order INTEGER NOT NULL,
+            PRIMARY KEY (project_id, id),
+            UNIQUE (project_id, name COLLATE NOCASE),
+            FOREIGN KEY (project_id)
+                REFERENCES projects(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS project_node_allocations (
+            project_id      TEXT NOT NULL,
+            address         TEXT NOT NULL CHECK (address <> 'ROOT'),
+            allocation_kind TEXT NOT NULL CHECK (
+                allocation_kind IN ('Unassigned', 'AssignedRoot', 'AssignedInherited')
+            ),
+            group_id        TEXT NULL,
+            CHECK (
+                (allocation_kind = 'Unassigned' AND group_id IS NULL)
+                OR (allocation_kind IN ('AssignedRoot', 'AssignedInherited') AND group_id IS NOT NULL)
+            ),
+            PRIMARY KEY (project_id, address),
+            FOREIGN KEY (project_id, address)
+                REFERENCES project_topology_nodes(project_id, address) ON DELETE CASCADE,
+            FOREIGN KEY (project_id, group_id)
+                REFERENCES project_control_groups(project_id, id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_project_node_allocations_group
+            ON project_node_allocations (project_id, group_id);
         """;
 
     private readonly string _connectionString;

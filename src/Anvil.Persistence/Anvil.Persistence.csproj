@@ -5,6 +5,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Anvil.Application\Anvil.Application.csproj" />
     <ProjectReference Include="..\Anvil.Kernel\Anvil.Kernel.csproj" />
   </ItemGroup>
 

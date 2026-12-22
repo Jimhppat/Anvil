@@ -124,17 +124,34 @@ public sealed class SqliteProjectTopologyStore : IProjectTopologyStore
         await TryGetAsync(id, cancellationToken).ConfigureAwait(false)
         ?? throw new KeyNotFoundException($"Project '{id}' does not exist.");
 
-    public async Task<IReadOnlyList<ProjectSummary>> ListAsync(
+    public async Task<IReadOnlyList<Anvil.Application.Topology.ProjectListItem>> ListAsync(
         CancellationToken cancellationToken = default)
     {
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        var rows = await connection.QueryAsync<ProjectSummary>(
+        var rows = await connection.QueryAsync<StoredListProjectRow>(
             new CommandDefinition(
-                "SELECT id AS Id, name AS Name FROM projects ORDER BY id;",
+                """
+                SELECT id AS Id,
+                       name AS Name,
+                       middle_levels AS MiddleLevels,
+                       control_groups_created AS ControlGroupsCreated
+                FROM projects
+                ORDER BY id;
+                """,
                 cancellationToken: cancellationToken))
             .ConfigureAwait(false);
 
-        return rows.AsList();
+        var list = new List<Anvil.Application.Topology.ProjectListItem>();
+        foreach (var row in rows)
+        {
+            list.Add(new Anvil.Application.Topology.ProjectListItem(
+                row.Id,
+                row.Name,
+                (TopologyMiddleLevels)row.MiddleLevels,
+                row.ControlGroupsCreated != 0));
+        }
+
+        return list;
     }
 
     public async Task<bool> DeleteAsync(
@@ -181,6 +198,14 @@ public sealed class SqliteProjectTopologyStore : IProjectTopologyStore
         public string Id { get; init; } = "";
         public string Name { get; init; } = "";
         public int MiddleLevels { get; init; }
+    }
+
+    private sealed class StoredListProjectRow
+    {
+        public string Id { get; init; } = "";
+        public string Name { get; init; } = "";
+        public int MiddleLevels { get; init; }
+        public int ControlGroupsCreated { get; init; }
     }
 
     private sealed record InsertNodeParameter(

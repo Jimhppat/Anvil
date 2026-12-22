@@ -1,228 +1,186 @@
-# 物理拓扑模块 — 前端（UI）与组装对接说明
+# 物理拓扑与控制组 — 前端（UI）对接说明
 
 | 项 | 内容 |
 |---|---|
-| 面向读者 | 前端 / 界面开发（Avalonia、WPF 等 UI 层）与项目启动组装开发 |
-| 后端状态 | 核心层（`Anvil.Kernel`）与 SQLite + Dapper 持久化层（`Anvil.Persistence`）已就绪 |
-| 底层设计 | 六层规则、动静分离原理与数据库表结构见 [物理拓扑模块设计](topology.md) |
+| 面向读者 | 前端 / 界面开发组（Avalonia、WPF 等 UI 层）与启动组装开发 |
+| 后端状态 | 核心层（`Anvil.Kernel`）、应用门面层（`Anvil.Application`）与持久化层（`Anvil.Persistence`）均已就绪 |
+| 底层设计 | 六层规则、控制组约束、动静分离与 SQLite 表结构见 [物理拓扑与控制组模块设计](topology.md) |
 
 ---
 
-## 1. 对接边界（前端引什么、不引什么）
+## 1. 对接边界（UI 组引什么、不引什么）
 
-1. **项目引用**：UI 项目 **只引用 `src/Anvil.Kernel`**（命名空间 `Anvil.Kernel.Topology`），**不要直接引用 `Anvil.Persistence`（不碰 SQLite / Dapper）和 `Anvil.Hardware`**。
-2. **动静分离心智模型**：
-   - **`TopologyTree`（静态骨架）**：项目创建好之后就永远不会变了。UI 打开项目时读一次 `TopologyTree` 就能把树形导航或工位矩阵画出来，运行期不需要监听任何“节点增删或层级变化”。
-   - **`TopologyState`（动态启停遮罩）**：专门管树上各个物理节点（柜体、层、槽位、治具位、产品位）当前是启用还是禁用。节点一旦被禁用，重启软件也会记住禁用状态，**只有用户手动把禁用打开才会恢复启用**。
-3. **持久化谁来做**：用户在界面点击“禁用 / 启用”开关时，UI 通过启动层注入的一个委托（如 `Func<TopologyAddress, bool, CancellationToken, Task>`）发起操作，底层由 `SqliteTopologyStateStore.SetNodeEnabledAsync` 先落库再改 `TopologyState`，随后触发 `StateChanged` 驱动界面刷新。
+1. **项目引用**：UI 项目 **只引用 `src/Anvil.Kernel` 和 `src/Anvil.Application`**（两者均零第三方依赖），**不要引用 `Anvil.Persistence`（不碰 SQLite / Dapper）和 `Anvil.Hardware`**。
+2. **UI 组只需要接 2 个现成入口，零树冲突算法、零数据库拼装**：
+   - **`IProjectTopologyService`（项目总门面）**：一个接口包揽“项目列表、新建项目拓扑树、一键打开完整项目工作区 `ProjectWorkspace`、开启与提交控制组分配草稿、运行期切换单节点启用/禁用、删除项目”。
+   - **`ControlGroupAllocationDraft`（控制组可视化分配草稿器）**：专门给“控制组分配页面”用的交互引擎——建组、改名、删组、勾选/取消节点、**直接算出树上每个节点的 6 种复选框交互状态**、实时统计未分配数量与【保存锁定】按钮校验全包圆。
 
 ```mermaid
 flowchart LR
-    Host["启动 / 项目组装层<br/>(唯一同时引用 Kernel + Persistence + UI)"]
-    UI["UI 层 (只依赖 Anvil.Kernel)"]
-    Kernel["Anvil.Kernel.Topology<br/>(TopologyTree + TopologyState)"]
-    DB["Anvil.Persistence<br/>(SQLite + Dapper)"]
+    Host["启动组装程序<br/>(注入 SqliteProjectTopologyService)"]
+    UI["UI 项目<br/>(只引 Anvil.Kernel + Anvil.Application)"]
+    App["Anvil.Application<br/>(IProjectTopologyService + ControlGroupAllocationDraft)"]
+    Kernel["Anvil.Kernel<br/>(TopologyTree + ControlGroupSet + TopologyState)"]
+    DB["Anvil.Persistence<br/>(SQLite + Dapper 实现)"]
 
-    Host -.->|"传入 (项目名, Tree, State, 启停保存委托)"| UI
-    Host -.->|创建与读写| DB
-    UI -->|读静态结构 / 读启停状态 / 听 StateChanged| Kernel
-    DB -.->|还原 Tree 与同步禁用表| Kernel
+    Host -.->|依赖注入 IProjectTopologyService| UI
+    Host -.->|组装| DB
+    UI -->|直接调用门面与草稿器| App
+    UI -->|读树与状态| Kernel
+    DB -.->|实现接口| App
+    App --> Kernel
 ```
 
 ---
 
-## 2. 界面怎么根据裁剪层级决定布局
+## 2. 总门面接口：`IProjectTopologyService` 与 `ProjectWorkspace`
 
-项目在创建时可选启用哪些中间层（`tree.MiddleLevels` / `tree.ActiveLevels`）。前端不要写死固定的 5 层树控件，直接按 `tree.ActiveLevels` 自适应渲染：
-
-| `tree.MiddleLevels` 典型取值 | `tree.ActiveLevels` | 建议界面布局 | 产品位坐标样式 |
-|---|---|---|---|
-| `All`（四层全开） | `[Project, Cabinet, Layer, Slot, Fixture, Product]` | 左侧 `柜 → 层 → 槽 → 治具` 多级导航树 + 右侧产品位网格 | `C1.L2.S3.F1.P12` |
-| `Cabinet \| Layer`（部分裁剪） | `[Project, Cabinet, Layer, Product]` | 左侧 `柜 → 层` 两级树 + 右侧该层的产品位网格 | `C1.L2.P12` |
-| **`None`（四层全禁用）** | **`[Project, Product]`** | **隐藏左侧树，直接平铺展示项目下的 `P1 .. P128` 产品位网格** | **`P12`** |
-
-常用读取方法：
-- 判断某层在本项目是否存在：`tree.IsLevelEnabled(TopologyLevel.Slot)`
-- 拿全部产品位画总览看板：`tree.GetNodes(TopologyLevel.Product)`
-- 拿某个柜或某层下面的所有产品位：`tree.GetDescendants(selectedNode.Address, TopologyLevel.Product)`
-
----
-
-## 3. 单节点启停的三种界面状态与开关规则
-
-除了根节点 `Project`（`node.IsRoot == true`，不显示禁用开关、恒启用）外，其余五层物理节点都支持手动启用/禁用。
-
-前端渲染任意物理节点 `node` 时，读取 `state.IsSelfEnabled(node)` 和 `state.IsEnabled(node)` 组合出以下 **3 种明确视觉状态**：
-
-| `IsSelfEnabled` | `IsEnabled` | 界面含义 | 开关控件展示 | 工位卡片 / 树节点展示 | 用户点击开关的动作 |
-|---|---|---|---|---|---|
-| `true` | `true` | **正常启用** | 开启 | 正常高亮可用 | 调 `setEnabledAsync(node.Address, false)` 禁用该节点 |
-| `false` | `false` | **自身已手动禁用** | **关闭**（建议带“已禁用”醒目标识） | 停用态（重启后仍保持此状态） | 调 `setEnabledAsync(node.Address, true)` **手动恢复启用** |
-| `true` | `false` | **被上级连带停用** | 开启（可弱化展示） | 整体置灰，提示“因上级节点停用而暂停” | 若用户仍点关闭，可单独给该节点打上自身禁用标记（上级恢复后它仍保持禁用） |
-
-> 关键防呆体验：当 `1号柜` 整体被禁用后，如果里面原本就有一个坏插座 `P3` 之前被单独禁用了（`IsSelfEnabled == false`），`P3` 上保留“自身已禁用”标识；等用户重新打开 `1号柜` 时，其他工位恢复正常，而 `P3` 依然保持禁用不会误开启。
-
----
-
-## 4. 事件订阅、局部刷新与线程注意事项
-
-1. **必须切回 UI 线程**：
-   `state.StateChanged` 在内部锁外触发，可能来自后台异步任务线程。收到回调后请用 UI 框架的 `Dispatcher` 投递回界面线程再改绑定属性。
-2. **用 `EffectiveChangedNodes` 做局部刷新，不要重绘整棵树**：
-   `TopologyStateChangedEventArgs` 提供两个核心信息：
-   - `TargetNode`：本次用户直接点击开关的那个节点（刷新它的 `IsSelfEnabled` 和 `IsEnabled`）；
-   - `EffectiveChangedNodes`：本次因级联导致实际 `IsEnabled` 发生翻转的全部节点（例如禁用 `C1.L1` 时，列表里就是 `C1.L1` 及下面原本启用的产品位）。用 `Dictionary<TopologyAddress, NodeViewModel>` 查表局部更新这批节点即可，几千个工位也能瞬间刷新。
-3. **关闭项目页面时取消订阅**：
-   页面或项目视图销毁时务必执行 `state.StateChanged -= OnTopologyStateChanged`，避免内存泄漏。
-
-### ViewModel 最小对接样板
+命名空间：`Anvil.Application.Topology`
 
 ```csharp
+public sealed record ProjectListItem(
+    string Id,
+    string Name,
+    TopologyMiddleLevels MiddleLevels,
+    bool IsControlGroupsLocked); // true: 已固化控制组；false: 待进入分配页配置控制组
+
+public sealed class ProjectWorkspace
+{
+    public string Id { get; }
+    public string Name { get; }
+    public TopologyTree Tree { get; }                 // 静态物理拓扑树（永不可变）
+    public TopologyState State { get; }               // 动态单节点启停状态（随时切换并持久记忆）
+    public ProjectControlGroups? ControlGroups { get; } // 已锁定的静态控制组（未配置前为 null）
+    public bool IsControlGroupsLocked { get; }        // true 时控制组页面为只读展示态
+}
+
+public interface IProjectTopologyService
+{
+    Task<IReadOnlyList<ProjectListItem>> ListProjectsAsync(CancellationToken cancellationToken = default);
+
+    // 第 1 步：新建项目并固化静态物理拓扑树
+    Task<ProjectWorkspace> CreateProjectAsync(
+        string name, TopologyTree tree, string? projectId = null, CancellationToken cancellationToken = default);
+
+    // 打开已有项目的完整工作区（静态树 + 控制组 + 上次记住的禁用节点一次装好）
+    Task<ProjectWorkspace> OpenProjectAsync(string projectId, CancellationToken cancellationToken = default);
+
+    // 第 2 步：当 workspace.IsControlGroupsLocked == false 时，开启可视化分配草稿
+    ControlGroupAllocationDraft CreateAllocationDraft(ProjectWorkspace workspace);
+
+    // 确认无误后一次性提交落库锁定（成功后 workspace.IsControlGroupsLocked 自动变为 true）
+    Task<ProjectControlGroups> CommitAllocationDraftAsync(
+        ProjectWorkspace workspace, ControlGroupAllocationDraft draft, CancellationToken cancellationToken = default);
+
+    // 运行期切换任意物理节点启用/禁用（先落盘 SQLite 再同步 workspace.State 并触发 StateChanged）
+    Task<bool> SetNodeEnabledAsync(
+        ProjectWorkspace workspace, TopologyAddress address, bool enabled, CancellationToken cancellationToken = default);
+
+    Task<bool> DeleteProjectAsync(string projectId, CancellationToken cancellationToken = default);
+}
+```
+
+---
+
+## 3. “控制组分配可视化页面”对接指南（`ControlGroupAllocationDraft`）
+
+### 3.1 页面两种模式判断
+打开 `ProjectWorkspace` 后先看 `workspace.IsControlGroupsLocked`：
+- **`false`（尚未锁定控制组）**：调 `var draft = service.CreateAllocationDraft(workspace)` 进入**交互分配模式**；
+- **`true`（已保存锁定）**：控制组属于静态资源，直接读取 `workspace.ControlGroups` 进入**静态只读查看模式**（隐藏建组/勾选编辑按钮，按 `GroupSet.GetAllocation(node)` 展示所属组名或 `Unassigned` 未分配标签）。
+
+### 3.2 左侧“控制组列表”操作方法
+- **新建控制组**：`draft.CreateGroup(name)`（自动 Trim 首尾空白；若为空或与本项目已有组重名，抛 `InvalidOperationException`）。
+- **重命名控制组**：`draft.RenameGroup(groupId, newName)`（同样自动拦截重名）。
+- **删除控制组**：`draft.RemoveGroup(groupId)`（自动把该组占用的全部节点释放回空闲未分配）。
+- **清空组内节点**：`draft.ClearGroupNodes(groupId)`。
+- **查询所有草稿组**：`draft.GetGroups()`（返回每组的 `Id`、`Name`、`AssignedRoots`、`TotalNodeCount`、`ProductCount`）。
+
+### 3.3 右侧“拓扑树勾选”与 6 种节点 UI 状态直出表
+
+当用户在左侧选中当前正在编辑的控制组 `activeGroupId`（若左侧暂未选中任何组，可传 `null`）时，调用 `draft.GetTreeUiStates(activeGroupId)` 或单点查询 `draft.GetNodeUiState(address, activeGroupId)`，前端直接按返回的 `DraftNodeUiState` 渲染复选框与角标，**无需在前端写任何父子遍历逻辑**：
+
+| `ui.State` 枚举值 | 复选框外观 | 可点勾选 `ui.CanAssign` | 可点取消 `ui.CanUnassign` | 前端展示文案与点击行为 |
+|---|---|---|---|---|
+| `NotApplicable` | 不显示复选框 | `false` | `false` | 项目根节点 `ROOT`，不参与分配 |
+| **`Available`** | `☐` 未勾选 | `true`（未选激活组时为 `false`） | `false` | 空闲（未分配）；点击调 `draft.AssignNode(activeGroupId, addr)` |
+| **`SelectedRoot`** | `☑` 已勾选 | `false` | **`true`** | 本组直接勾选节点；点击调 `draft.UnassignNode(activeGroupId, addr)` 取消 |
+| **`SelectedInherited`** | `☑` 置灰已勾 | `false` | `false` | 随父节点自动进组（直接展示“继承自 `ui.InheritedFrom`”，不可单独抠除） |
+| **`PartiallyInActiveGroup`** | `⊟` 半选框 | **`true`** | `false` | 下属含本组节点且无他组冲突；**点击调 `AssignNode` 自动升级为整包全选该父节点** |
+| **`OwnedByOtherGroup`** | `☐` 置灰禁用 | `false` | `false` | 已被他组占用，直接展示角标 `[已分配: {ui.OwnerGroupName}]` |
+| **`BlockedByOtherGroupDescendant`** | `⊟` 置灰半锁 | `false` | `false` | 下属含其他组节点，不可整包勾选，可展开下级勾选空闲子节点 |
+
+### 3.4 底部统计与【保存并锁定】按钮绑定
+- **统计面板直接绑属性**：
+  - 产品位进度：`draft.AssignedProductCount` / `draft.UnassignedProductCount`
+  - 全物理节点进度：`draft.AssignedNodeCount` / `draft.UnassignedNodeCount`
+  - 未分配节点清单预览：`draft.GetUnassignedNodes(TopologyLevel.Product)`
+- **【保存并锁定】按钮防呆校验**：
+  每次 `draft.Changed` 事件触发时，调一次 `var check = draft.Validate()`：
+  - 按钮 `IsEnabled = check.CanCommit`（若当前 0 个控制组，或存在 0 节点的空控制组，`CanCommit` 为 `false`，`check.Errors` 直接给出中文提示原因）；
+  - 点击按钮时调用 `await service.CommitAllocationDraftAsync(workspace, draft, ct)`，落库成功后页面自动切为只读锁定态，所有未进组节点在数据库中自动打上 `Unassigned` 标记。
+
+---
+
+## 4. 运行期：拓扑树展示与单节点启停规则
+
+### 4.1 按 `workspace.Tree.MiddleLevels` 自适应层级布局
+- `All`（四层全开）：左侧 `柜 → 层 → 槽 → 治具` 多级树 + 右侧产品位网格；
+- 部分裁剪（如 `Cabinet | Layer`）：只渲染 `workspace.Tree.ActiveLevels` 中启用的层；
+- **`None`（四层全禁用）**：隐藏左侧树，直接平铺渲染项目下的 `P1 .. P128` 产品位网格。
+
+### 4.2 单节点启停三态展示与事件局部刷新
+除 `ROOT` 外，五层物理节点随时可调用 `await service.SetNodeEnabledAsync(workspace, address, enabled, ct)` 禁用或手动恢复（不影响静态控制组归属）：
+
+| `State.IsSelfEnabled(node)` | `State.IsEnabled(node)` | 界面展示 |
+|---|---|---|
+| `true` | `true` | **正常启用**（开关开，工位卡片高亮可用） |
+| `false` | `false` | **自身已手动禁用**（开关关，重启仍记住此状态，**必须手动打开开关才恢复**） |
+| `true` | `false` | **被上级连带停用**（开关开但整体置灰，提示“上级节点已停用”） |
+
+线程与刷新注意：
+- 订阅 `workspace.State.StateChanged`，回调里用 UI 框架 `Dispatcher` 切回界面线程，仅局部刷新 `args.TargetNode` 和 `args.EffectiveChangedNodes` 对应的工位格子；关闭页面时务必 `-=` 取消订阅。
+
+---
+
+## 5. 前端无数据库独立联调样板（纯内存直接跑）
+
+UI 组开发“控制组分配可视化页面”时，连数据库和服务实现都不需要启动，直接 `new ControlGroupAllocationDraft` 就能联调全部 6 种树交互状态：
+
+```csharp
+using Anvil.Application.Topology;
 using Anvil.Kernel.Topology;
 
-public sealed class TopologyNodeViewModel
-{
-    public TopologyNodeViewModel(TopologyNode node, TopologyState state)
-    {
-        Node = node;
-        Refresh(state);
-    }
+// 构造一棵 2 柜 × 2 层 × 4 产品位的静态树，直接跑可视化分配草稿器
+var tree = TopologyTree.CreateUniform(
+    TopologyMiddleLevels.Cabinet | TopologyMiddleLevels.Layer,
+    2, 2, 4);
 
-    public TopologyNode Node { get; }
-    public TopologyAddress Address => Node.Address;
-    public bool CanToggle => !Node.IsRoot;
+var draft = new ControlGroupAllocationDraft("demo-proj", tree);
+var gA = draft.CreateGroup("高温老化A组");
+var gB = draft.CreateGroup("抽检B组");
 
-    public bool IsSelfEnabled { get; private set; }
-    public bool IsEnabled { get; private set; }
-    public bool IsCascadedDisabled => IsSelfEnabled && !IsEnabled;
+draft.AssignNode(gA.Id, TopologyAddress.Parse("C1.L1.P1"));
+draft.AssignNode(gB.Id, TopologyAddress.Parse("C1.L2.P1"));
 
-    public void Refresh(TopologyState state)
-    {
-        IsSelfEnabled = state.IsSelfEnabled(Node);
-        IsEnabled = state.IsEnabled(Node);
-        // 在此处触发 UI 框架的 PropertyChanged 通知
-    }
-}
-
-public sealed class ProjectTopologyViewModel : IDisposable
-{
-    private readonly TopologyState _state;
-    private readonly Func<TopologyAddress, bool, CancellationToken, Task> _setNodeEnabledAsync;
-    private readonly Action<Action> _postToUiThread;
-    private readonly Dictionary<TopologyAddress, TopologyNodeViewModel> _viewModelsByAddress;
-
-    public ProjectTopologyViewModel(
-        string projectName,
-        TopologyState state,
-        Func<TopologyAddress, bool, CancellationToken, Task> setNodeEnabledAsync,
-        Action<Action> postToUiThread)
-    {
-        ProjectName = projectName;
-        _state = state;
-        _setNodeEnabledAsync = setNodeEnabledAsync;
-        _postToUiThread = postToUiThread;
-
-        _viewModelsByAddress = state.Tree.GetAllNodes()
-            .ToDictionary(n => n.Address, n => new TopologyNodeViewModel(n, state));
-
-        _state.StateChanged += OnStateChanged;
-    }
-
-    public string ProjectName { get; }
-    public TopologyTree Tree => _state.Tree;
-    public IReadOnlyDictionary<TopologyAddress, TopologyNodeViewModel> Nodes => _viewModelsByAddress;
-
-    public Task ToggleNodeAsync(TopologyAddress address, bool enabled, CancellationToken ct = default) =>
-        _setNodeEnabledAsync(address, enabled, ct);
-
-    public void Dispose() => _state.StateChanged -= OnStateChanged;
-
-    private void OnStateChanged(TopologyState _, TopologyStateChangedEventArgs args) =>
-        _postToUiThread(() =>
-        {
-            _viewModelsByAddress[args.TargetNode.Address].Refresh(_state);
-            foreach (var changed in args.EffectiveChangedNodes)
-            {
-                _viewModelsByAddress[changed.Address].Refresh(_state);
-            }
-        });
-}
+// 拿到当前激活编辑 gA 时的整棵树节点 UI 状态，直接绑定树控件！
+var treeUiNodes = draft.GetTreeUiStates(gA.Id);
+var validation = draft.Validate(); // CanCommit == true
 ```
 
 ---
 
-## 5. 前端无数据库独立联调方法（Mock 数据）
+## 6. 启动程序组装（一行注入总门面）
 
-前端组开发拓扑树、工位矩阵和禁用灰显交互时，**不需要建 SQLite 数据库**，直接用 `Anvil.Kernel.Topology` 就能在内存里造出各种裁剪形态的假项目：
-
-```csharp
-using Anvil.Kernel.Topology;
-
-public static class MockTopologies
-{
-    // 场景 1：裁剪掉槽位和治具位（柜 -> 层 -> 产品位），并预设禁用第 2 层和 1 层 3 号工位
-    public static (TopologyState State, Func<TopologyAddress, bool, CancellationToken, Task> Toggle) CreateCabinetLayerDemo()
-    {
-        var tree = TopologyTree.CreateUniform(
-            TopologyMiddleLevels.Cabinet | TopologyMiddleLevels.Layer,
-            2, 3, 8);
-
-        var state = new TopologyState(tree,
-        [
-            TopologyAddress.Parse("C1.L2"),
-            TopologyAddress.Parse("C1.L1.P3"),
-        ]);
-
-        Task ToggleAsync(TopologyAddress addr, bool enabled, CancellationToken _)
-        {
-            state.SetEnabled(addr, enabled);
-            return Task.CompletedTask;
-        }
-
-        return (state, ToggleAsync);
-    }
-
-    // 场景 2：四层全部禁用，16 个产品位直接挂在项目下（P1..P16）
-    public static (TopologyState State, Func<TopologyAddress, bool, CancellationToken, Task> Toggle) CreateDirectProductDemo()
-    {
-        var tree = TopologyTree.CreateUniform(TopologyMiddleLevels.None, 16);
-        var state = new TopologyState(tree, [TopologyAddress.ForProduct(4)]);
-
-        Task ToggleAsync(TopologyAddress addr, bool enabled, CancellationToken _)
-        {
-            state.SetEnabled(addr, enabled);
-            return Task.CompletedTask;
-        }
-
-        return (state, ToggleAsync);
-    }
-}
-```
-
----
-
-## 6. 启动与项目管理层组装参考（前后端合流点）
-
-在最终的启动组装工程里，把 `Anvil.Persistence`（SQLite + Dapper）和 UI `ProjectTopologyViewModel` 串起来只需下面几步：
+在最终的启动工程里，只需初始化 SQLite 并把 `SqliteProjectTopologyService` 作为 `IProjectTopologyService` 注入给前端即可：
 
 ```csharp
+using Anvil.Application.Topology;
 using Anvil.Persistence.Sqlite;
 
-// 1. 程序启动时初始化 SQLite 库（幂等建表，开启 WAL 与外键）
-var db = new SqliteTopologyDatabase("Data Source=anvil.db", loggerFactory.CreateLogger<SqliteTopologyDatabase>());
+var db = new SqliteTopologyDatabase("Data Source=anvil.db", logger);
 await db.InitializeAsync(ct);
 
-var projectStore = new SqliteProjectTopologyStore(db);
-var stateStore = new SqliteTopologyStateStore(db);
-
-// 2. 打开指定项目：加载纯静态拓扑树 + 上次持久化的禁用状态
-var project = await projectStore.GetAsync(projectId, ct);
-var state = await stateStore.LoadStateAsync(project.Id, project.Tree, ct);
-
-// 3. 交给前端 ViewModel（点击开关时先落库再改内存并触发界面局部刷新）
-var vm = new ProjectTopologyViewModel(
-    project.Name,
-    state,
-    (addr, enabled, token) => stateStore.SetNodeEnabledAsync(project.Id, state, addr, enabled, token),
-    postToUiThread);
+IProjectTopologyService topologyService = new SqliteProjectTopologyService(db, logger);
+// 将 topologyService 注入给前端主窗口 / ViewModel 即可
 ```

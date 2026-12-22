@@ -46,8 +46,10 @@ public class SqliteProjectTopologyStoreTests
         var list = await store.ListAsync(TestToken);
         Assert.Equal(
         [
-            new ProjectSummary("proj-1", "老化项目一号"),
-            new ProjectSummary("proj-2", "桌面直挂项目"),
+            new Anvil.Application.Topology.ProjectListItem(
+                "proj-1", "老化项目一号", TopologyMiddleLevels.Cabinet | TopologyMiddleLevels.Layer, false),
+            new Anvil.Application.Topology.ProjectListItem(
+                "proj-2", "桌面直挂项目", TopologyMiddleLevels.None, false),
         ],
         list);
 

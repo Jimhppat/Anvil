@@ -18,12 +18,6 @@ public sealed class SqliteProjectControlGroupStore : IProjectControlGroupStore
         WHERE id = @Id;
         """;
 
-    private const string SelectNodeAddressesSql = """
-        SELECT address
-        FROM project_topology_nodes
-        WHERE project_id = @ProjectId;
-        """;
-
     private const string InsertGroupSql = """
         INSERT INTO project_control_groups (project_id, id, name, sort_order)
         VALUES (@ProjectId, @Id, @Name, @SortOrder);
@@ -90,7 +84,7 @@ public sealed class SqliteProjectControlGroupStore : IProjectControlGroupStore
             throw new InvalidOperationException($"项目 {normalizedProjectId} 的控制组已创建并锁定。");
         }
 
-        await VerifyTreeMatchesPersistedNodesAsync(
+        await PersistedTreeVerifier.VerifyAsync(
             connection,
             transaction,
             normalizedProjectId,
@@ -135,7 +129,7 @@ public sealed class SqliteProjectControlGroupStore : IProjectControlGroupStore
             return null;
         }
 
-        await VerifyTreeMatchesPersistedNodesAsync(
+        await PersistedTreeVerifier.VerifyAsync(
             connection,
             transaction: null,
             normalizedProjectId,
@@ -160,48 +154,6 @@ public sealed class SqliteProjectControlGroupStore : IProjectControlGroupStore
         CancellationToken cancellationToken = default) =>
         await TryGetAsync(projectId, tree, cancellationToken).ConfigureAwait(false)
         ?? throw new KeyNotFoundException($"项目 {projectId.Trim()} 尚未创建静态控制组。");
-
-    private static async Task VerifyTreeMatchesPersistedNodesAsync(
-        SqliteConnection connection,
-        DbTransaction? transaction,
-        string projectId,
-        int persistedMiddleLevels,
-        TopologyTree tree,
-        CancellationToken cancellationToken)
-    {
-        if (persistedMiddleLevels != (int)tree.MiddleLevels)
-        {
-            throw new ArgumentException($"传入的拓扑树与项目 {projectId} 已持久化的拓扑结构不一致。", nameof(tree));
-        }
-
-        var storedAddresses = (await connection.QueryAsync<string>(
-            new CommandDefinition(
-                SelectNodeAddressesSql,
-                new { ProjectId = projectId },
-                transaction,
-                cancellationToken: cancellationToken))
-            .ConfigureAwait(false)).AsList();
-
-        if (storedAddresses.Count != tree.TotalNodeCount)
-        {
-            throw new ArgumentException($"传入的拓扑树与项目 {projectId} 已持久化的节点总数不一致。", nameof(tree));
-        }
-
-        foreach (var rawAddress in storedAddresses)
-        {
-            if (!TopologyAddress.TryParse(rawAddress, out var parsed))
-            {
-                throw new InvalidDataException($"项目 {projectId} 包含非法节点坐标 {rawAddress}。");
-            }
-
-            if (!tree.Contains(parsed))
-            {
-                throw new ArgumentException(
-                    $"传入的拓扑树缺少项目 {projectId} 已持久化的节点 {parsed}。",
-                    nameof(tree));
-            }
-        }
-    }
 
     private static async Task PersistGroupsAndAllocationsAsync(
         SqliteConnection connection,

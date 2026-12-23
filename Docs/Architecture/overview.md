@@ -19,6 +19,7 @@ CPU 不管主板上插的是什么设备，只规定接口，谁按接口接进�
 |---|---|
 | [硬件连接](../Modules/connectivity.md) | 核心层与串口/TCP 通用通道已实现；[前端（UI）对接说明](../Modules/connectivity-ui.md) 已就绪 |
 | [物理拓扑与控制组](../Modules/topology.md) | 核心层、UI 应用门面与分配草稿器（`Anvil.Application`）、SQLite + Dapper 持久化均已实现；[前端（UI）对接说明](../Modules/topology-ui.md) 已就绪 |
+| [通道映射](../Modules/channel-mapping.md) | 核心层（`Anvil.Kernel.ChannelMapping`）与 SQLite + Dapper 持久化适配层（`Anvil.Persistence`）已实现；UI 配置草稿待接入 |
 
 ## 4. 技术
 

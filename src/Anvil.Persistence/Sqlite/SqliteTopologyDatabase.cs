@@ -74,6 +74,35 @@ public sealed class SqliteTopologyDatabase
 
         CREATE INDEX IF NOT EXISTS ix_project_node_allocations_group
             ON project_node_allocations (project_id, group_id);
+
+        CREATE TABLE IF NOT EXISTS project_channels (
+            project_id  TEXT    NOT NULL,
+            id          TEXT    NOT NULL,
+            name        TEXT    NOT NULL,
+            kind        TEXT    NOT NULL,
+            config_json TEXT    NOT NULL DEFAULT '{}',
+            sort_order  INTEGER NOT NULL,
+            PRIMARY KEY (project_id, id),
+            UNIQUE (project_id, name COLLATE NOCASE),
+            FOREIGN KEY (project_id)
+                REFERENCES projects(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS project_channel_mappings (
+            project_id TEXT    NOT NULL,
+            address    TEXT    NOT NULL CHECK (address <> 'ROOT'),
+            channel_id TEXT    NOT NULL,
+            sort_order INTEGER NOT NULL CHECK (sort_order BETWEEN 0 AND 255),
+            PRIMARY KEY (project_id, address, channel_id),
+            UNIQUE (project_id, address, sort_order),
+            FOREIGN KEY (project_id, address)
+                REFERENCES project_topology_nodes(project_id, address) ON DELETE CASCADE,
+            FOREIGN KEY (project_id, channel_id)
+                REFERENCES project_channels(project_id, id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_project_channel_mappings_channel
+            ON project_channel_mappings (project_id, channel_id);
         """;
 
     private readonly string _connectionString;

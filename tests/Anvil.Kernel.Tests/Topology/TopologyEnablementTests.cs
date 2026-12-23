@@ -95,12 +95,13 @@ public class TopologyEnablementTests
     }
 
     [Fact]
-    public void Event_callback_can_query_and_reenter_set_enabled_without_deadlock()
+    public void Event_callback_reentry_preserves_fifo_order_and_isolates_throwing_subscribers()
     {
         var tree = TopologyTree.CreateUniform(TopologyMiddleLevels.Cabinet, 2, 4);
         var state = new TopologyState(tree);
         var p1 = TopologyAddress.Parse("C1.P1");
         var p2 = TopologyAddress.Parse("C1.P2");
+        var observedOrder = new List<TopologyAddress>();
 
         state.StateChanged += (s, args) =>
         {
@@ -109,11 +110,16 @@ public class TopologyEnablementTests
                 _ = s.GetEnabledNodes(TopologyLevel.Product).Count();
                 s.SetEnabled(p2, false);
             }
+
+            throw new InvalidOperationException("模拟单个界面订阅者异常。");
         };
+
+        state.StateChanged += (_, args) => observedOrder.Add(args.TargetNode.Address);
 
         Assert.True(state.SetEnabled(p1, false));
         Assert.False(state.IsEnabled(p1));
         Assert.False(state.IsEnabled(p2));
+        Assert.Equal([p1, p2], observedOrder);
         Assert.Equal(6, state.GetEnabledNodeCount(TopologyLevel.Product));
     }
 

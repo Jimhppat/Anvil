@@ -32,6 +32,6 @@ internal sealed class TopologyAddressTypeHandler : SqlMapper.TypeHandler<Topolog
             return address;
         }
 
-        throw new InvalidDataException($"Invalid topology address '{value}' in database.");
+        throw new InvalidDataException($"数据库中存在非法的拓扑寻址坐标：{value}。");
     }
 }

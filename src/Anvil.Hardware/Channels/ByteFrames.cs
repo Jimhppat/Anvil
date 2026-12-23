@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace Anvil.Hardware.Channels;
 
 /// <summary>字节流帧收发辅助方法。</summary>
@@ -88,7 +90,7 @@ public static class ByteFrames
             if (EndsWith(buffer, delimiter.Span))
             {
                 var payloadLength = buffer.Count - delimiter.Length;
-                return [.. buffer.Take(payloadLength)];
+                return CollectionsMarshal.AsSpan(buffer)[..payloadLength].ToArray();
             }
 
             if (buffer.Count >= limit)

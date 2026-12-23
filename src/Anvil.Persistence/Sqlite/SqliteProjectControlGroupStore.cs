@@ -1,4 +1,4 @@
-using System.Collections.Immutable;
+using System.Data.Common;
 using Anvil.Application.Topology;
 using Anvil.Kernel.Topology;
 using Anvil.Persistence.Topology;
@@ -11,14 +11,17 @@ namespace Anvil.Persistence.Sqlite;
 /// <summary>项目静态控制组仓储（建树后一次性写入）。</summary>
 public sealed class SqliteProjectControlGroupStore : IProjectControlGroupStore
 {
-    private const int SqliteConstraintForeignKey = 787;
-
     private const string SelectProjectMetaSql = """
         SELECT middle_levels AS MiddleLevels,
-               control_groups_created AS ControlGroupsCreated,
-               (SELECT COUNT(*) FROM project_topology_nodes WHERE project_id = @Id) AS NodeCount
+               control_groups_created AS ControlGroupsCreated
         FROM projects
         WHERE id = @Id;
+        """;
+
+    private const string SelectNodeAddressesSql = """
+        SELECT address
+        FROM project_topology_nodes
+        WHERE project_id = @ProjectId;
         """;
 
     private const string InsertGroupSql = """
@@ -68,57 +71,46 @@ public sealed class SqliteProjectControlGroupStore : IProjectControlGroupStore
         IReadOnlyList<ControlGroupDefinition> groups,
         CancellationToken cancellationToken = default)
     {
-        SqliteTopologyDatabase.ValidateRequiredText(projectId, nameof(projectId));
+        var normalizedProjectId = SqliteTopologyDatabase.NormalizeRequiredText(projectId, nameof(projectId));
         ArgumentNullException.ThrowIfNull(tree);
         ArgumentNullException.ThrowIfNull(groups);
 
-        var result = BuildInMemoryOrThrow(projectId, tree, groups);
+        var result = ControlGroupSetRebuilder.BuildFromDefinitions(normalizedProjectId, tree, groups);
 
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = SqliteTopologyDatabase.BeginWriteTransaction(connection);
 
         var meta = await connection.QuerySingleOrDefaultAsync<ProjectMetaRow>(
-            new CommandDefinition(SelectProjectMetaSql, new { Id = projectId }, transaction, cancellationToken: cancellationToken))
+            new CommandDefinition(SelectProjectMetaSql, new { Id = normalizedProjectId }, transaction, cancellationToken: cancellationToken))
             .ConfigureAwait(false)
-            ?? throw new KeyNotFoundException(
-                $"Project '{projectId}' does not exist. Create project topology before creating control groups.");
+            ?? throw new KeyNotFoundException($"项目 {normalizedProjectId} 不存在，请先创建静态拓扑树。");
 
         if (meta.ControlGroupsCreated != 0)
         {
-            throw new InvalidOperationException(
-                $"Control groups for project '{projectId}' have already been created.");
+            throw new InvalidOperationException($"项目 {normalizedProjectId} 的控制组已创建并锁定。");
         }
 
-        if (meta.MiddleLevels != (int)tree.MiddleLevels || meta.NodeCount != tree.TotalNodeCount)
-        {
-            throw new ArgumentException(
-                $"Provided TopologyTree does not match persisted topology of project '{projectId}'.",
-                nameof(tree));
-        }
+        await VerifyTreeMatchesPersistedNodesAsync(
+            connection,
+            transaction,
+            normalizedProjectId,
+            meta.MiddleLevels,
+            tree,
+            cancellationToken).ConfigureAwait(false);
 
-        try
-        {
-            await PersistGroupsAndAllocationsAsync(
-                connection,
-                transaction,
-                projectId,
-                tree,
-                result,
-                cancellationToken).ConfigureAwait(false);
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (SqliteException ex) when (ex.SqliteExtendedErrorCode == SqliteConstraintForeignKey)
-        {
-            throw new ArgumentException(
-                $"Provided TopologyTree nodes do not match persisted topology of project '{projectId}'.",
-                nameof(tree),
-                ex);
-        }
+        await PersistGroupsAndAllocationsAsync(
+            connection,
+            transaction,
+            normalizedProjectId,
+            tree,
+            result,
+            cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
         _logger.LogInformation(
-            "Created {GroupCount} static control group(s) for project {ProjectId} (assigned={Assigned}, unassigned={Unassigned}).",
+            "已创建项目 {ProjectId} 的 {GroupCount} 个静态控制组（已分配={Assigned}，未分配={Unassigned}）。",
+            normalizedProjectId,
             result.Groups.Length,
-            projectId,
             result.GroupSet.AssignedNodeCount,
             result.GroupSet.UnassignedNodeCount);
 
@@ -130,12 +122,12 @@ public sealed class SqliteProjectControlGroupStore : IProjectControlGroupStore
         TopologyTree tree,
         CancellationToken cancellationToken = default)
     {
-        SqliteTopologyDatabase.ValidateRequiredText(projectId, nameof(projectId));
+        var normalizedProjectId = SqliteTopologyDatabase.NormalizeRequiredText(projectId, nameof(projectId));
         ArgumentNullException.ThrowIfNull(tree);
 
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         var meta = await connection.QuerySingleOrDefaultAsync<ProjectMetaRow>(
-            new CommandDefinition(SelectProjectMetaSql, new { Id = projectId }, cancellationToken: cancellationToken))
+            new CommandDefinition(SelectProjectMetaSql, new { Id = normalizedProjectId }, cancellationToken: cancellationToken))
             .ConfigureAwait(false);
 
         if (meta is null || meta.ControlGroupsCreated == 0)
@@ -143,22 +135,23 @@ public sealed class SqliteProjectControlGroupStore : IProjectControlGroupStore
             return null;
         }
 
-        if (meta.MiddleLevels != (int)tree.MiddleLevels || meta.NodeCount != tree.TotalNodeCount)
-        {
-            throw new ArgumentException(
-                $"Provided TopologyTree does not match persisted topology of project '{projectId}'.",
-                nameof(tree));
-        }
+        await VerifyTreeMatchesPersistedNodesAsync(
+            connection,
+            transaction: null,
+            normalizedProjectId,
+            meta.MiddleLevels,
+            tree,
+            cancellationToken).ConfigureAwait(false);
 
         var groupRows = (await connection.QueryAsync<StoredControlGroupRow>(
-            new CommandDefinition(SelectGroupsSql, new { ProjectId = projectId }, cancellationToken: cancellationToken))
+            new CommandDefinition(SelectGroupsSql, new { ProjectId = normalizedProjectId }, cancellationToken: cancellationToken))
             .ConfigureAwait(false)).AsList();
 
         var allocationRows = (await connection.QueryAsync<StoredNodeAllocationRow>(
-            new CommandDefinition(SelectAllocationsSql, new { ProjectId = projectId }, cancellationToken: cancellationToken))
+            new CommandDefinition(SelectAllocationsSql, new { ProjectId = normalizedProjectId }, cancellationToken: cancellationToken))
             .ConfigureAwait(false)).AsList();
 
-        return ControlGroupSetRebuilder.Rebuild(projectId, tree, groupRows, allocationRows);
+        return ControlGroupSetRebuilder.Rebuild(normalizedProjectId, tree, groupRows, allocationRows);
     }
 
     public async Task<ProjectControlGroups> GetAsync(
@@ -166,60 +159,53 @@ public sealed class SqliteProjectControlGroupStore : IProjectControlGroupStore
         TopologyTree tree,
         CancellationToken cancellationToken = default) =>
         await TryGetAsync(projectId, tree, cancellationToken).ConfigureAwait(false)
-        ?? throw new KeyNotFoundException(
-            $"Control groups for project '{projectId}' do not exist.");
+        ?? throw new KeyNotFoundException($"项目 {projectId.Trim()} 尚未创建静态控制组。");
 
-    private static ProjectControlGroups BuildInMemoryOrThrow(
+    private static async Task VerifyTreeMatchesPersistedNodesAsync(
+        SqliteConnection connection,
+        DbTransaction? transaction,
         string projectId,
+        int persistedMiddleLevels,
         TopologyTree tree,
-        IReadOnlyList<Anvil.Application.Topology.ControlGroupDefinition> groups)
+        CancellationToken cancellationToken)
     {
-        if (groups.Count == 0)
+        if (persistedMiddleLevels != (int)tree.MiddleLevels)
         {
-            throw new ArgumentException(
-                "At least one control group is required to commit control group allocation.",
-                nameof(groups));
+            throw new ArgumentException($"传入的拓扑树与项目 {projectId} 已持久化的拓扑结构不一致。", nameof(tree));
         }
 
-        var builder = new ControlGroupSetBuilder(tree);
-        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var normalizedNames = new string[groups.Count];
+        var storedAddresses = (await connection.QueryAsync<string>(
+            new CommandDefinition(
+                SelectNodeAddressesSql,
+                new { ProjectId = projectId },
+                transaction,
+                cancellationToken: cancellationToken))
+            .ConfigureAwait(false)).AsList();
 
-        for (var i = 0; i < groups.Count; i++)
+        if (storedAddresses.Count != tree.TotalNodeCount)
         {
-            var def = groups[i] ?? throw new ArgumentException("Group definition cannot be null.", nameof(groups));
-            SqliteTopologyDatabase.ValidateRequiredText(def.Id, nameof(groups));
-            SqliteTopologyDatabase.ValidateRequiredText(def.Name, nameof(groups));
-            ArgumentNullException.ThrowIfNull(def.AssignedNodes, nameof(groups));
+            throw new ArgumentException($"传入的拓扑树与项目 {projectId} 已持久化的节点总数不一致。", nameof(tree));
+        }
 
-            var trimmedName = def.Name.Trim();
-            if (!seenNames.Add(trimmedName))
+        foreach (var rawAddress in storedAddresses)
+        {
+            if (!TopologyAddress.TryParse(rawAddress, out var parsed))
             {
-                throw new InvalidOperationException(
-                    $"Control group name '{trimmedName}' already exists in project '{projectId}'.");
+                throw new InvalidDataException($"项目 {projectId} 包含非法节点坐标 {rawAddress}。");
             }
 
-            normalizedNames[i] = trimmedName;
-            builder.AddGroup(def.Id, def.AssignedNodes);
+            if (!tree.Contains(parsed))
+            {
+                throw new ArgumentException(
+                    $"传入的拓扑树缺少项目 {projectId} 已持久化的节点 {parsed}。",
+                    nameof(tree));
+            }
         }
-
-        var groupSet = builder.Build();
-        var projectGroups = ImmutableArray.CreateBuilder<Anvil.Application.Topology.ProjectControlGroup>(groups.Count);
-        for (var i = 0; i < groups.Count; i++)
-        {
-            var def = groups[i];
-            projectGroups.Add(new Anvil.Application.Topology.ProjectControlGroup(
-                def.Id,
-                normalizedNames[i],
-                groupSet.GetGroup(def.Id)));
-        }
-
-        return new Anvil.Application.Topology.ProjectControlGroups(projectId, projectGroups.MoveToImmutable(), groupSet);
     }
 
     private static async Task PersistGroupsAndAllocationsAsync(
         SqliteConnection connection,
-        System.Data.Common.DbTransaction transaction,
+        DbTransaction transaction,
         string projectId,
         TopologyTree tree,
         ProjectControlGroups built,
@@ -271,7 +257,6 @@ public sealed class SqliteProjectControlGroupStore : IProjectControlGroupStore
     {
         public int MiddleLevels { get; init; }
         public int ControlGroupsCreated { get; init; }
-        public int NodeCount { get; init; }
     }
 
     private sealed record InsertGroupParameter(string ProjectId, string Id, string Name, int SortOrder);

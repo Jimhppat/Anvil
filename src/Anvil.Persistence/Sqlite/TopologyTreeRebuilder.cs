@@ -18,19 +18,18 @@ internal static class TopologyTreeRebuilder
         var middleLevels = (TopologyMiddleLevels)rawMiddleLevels;
         if (rawMiddleLevels is < 0 or > 15 || !TopologyRules.IsValidMiddleLevels(middleLevels))
         {
-            throw new InvalidDataException(
-                $"Project '{projectId}' has invalid middle_levels value '{rawMiddleLevels}'.");
+            throw new InvalidDataException($"项目 {projectId} 的 middle_levels 值 {rawMiddleLevels} 非法。");
         }
 
         if (rows.Count == 0)
         {
-            throw new InvalidDataException($"Project '{projectId}' has no topology node rows.");
+            throw new InvalidDataException($"项目 {projectId} 缺少拓扑节点记录。");
         }
 
         var childrenByParent = ParseAndGroupRows(projectId, rows, out var hasRoot);
         if (!hasRoot)
         {
-            throw new InvalidDataException($"Project '{projectId}' is missing the ROOT topology node.");
+            throw new InvalidDataException($"项目 {projectId} 缺少 ROOT 拓扑根节点记录。");
         }
 
         var builder = new TopologyBuilder(middleLevels);
@@ -41,7 +40,7 @@ internal static class TopologyTreeRebuilder
         if (tree.TotalNodeCount != rows.Count)
         {
             throw new InvalidDataException(
-                $"Project '{projectId}' contains {rows.Count - tree.TotalNodeCount} orphan or disconnected node row(s).");
+                $"项目 {projectId} 存在 {rows.Count - tree.TotalNodeCount} 条断链或孤儿拓扑节点记录。");
         }
 
         return tree;
@@ -59,8 +58,7 @@ internal static class TopologyTreeRebuilder
         {
             if (!TopologyAddress.TryParse(row.Address, out var address))
             {
-                throw new InvalidDataException(
-                    $"Project '{projectId}' contains invalid node address '{row.Address}'.");
+                throw new InvalidDataException($"项目 {projectId} 包含非法节点坐标 {row.Address}。");
             }
 
             if (row.ParentAddress is null)
@@ -72,8 +70,7 @@ internal static class TopologyTreeRebuilder
 
             if (!TopologyAddress.TryParse(row.ParentAddress, out var parentAddress))
             {
-                throw new InvalidDataException(
-                    $"Project '{projectId}' node '{row.Address}' has invalid parent '{row.ParentAddress}'.");
+                throw new InvalidDataException($"项目 {projectId} 节点 {row.Address} 的父坐标 {row.ParentAddress} 非法。");
             }
 
             if (!childrenByParent.TryGetValue(parentAddress, out var list))
@@ -96,7 +93,7 @@ internal static class TopologyTreeRebuilder
     {
         if (alreadyHasRoot || !address.IsRoot || row.Level != 0 || row.LocalIndex != 0)
         {
-            throw new InvalidDataException($"Project '{projectId}' has corrupted ROOT row '{row.Address}'.");
+            throw new InvalidDataException($"项目 {projectId} 的 ROOT 根节点记录 {row.Address} 已损坏。");
         }
     }
 
@@ -119,7 +116,7 @@ internal static class TopologyTreeRebuilder
             if (row.LocalIndex != expectedIndex)
             {
                 throw new InvalidDataException(
-                    $"Project '{projectId}' under '{parentBuilder.Address}' expected contiguous index {expectedIndex}, got {row.LocalIndex}.");
+                    $"项目 {projectId} 在 {parentBuilder.Address} 下期望连续序号 {expectedIndex}，实际为 {row.LocalIndex}。");
             }
 
             TopologyNodeBuilder childBuilder;
@@ -130,14 +127,14 @@ internal static class TopologyTreeRebuilder
             catch (InvalidOperationException ex)
             {
                 throw new InvalidDataException(
-                    $"Project '{projectId}' violates topology constraints under '{parentBuilder.Address}': {ex.Message}",
+                    $"项目 {projectId} 在 {parentBuilder.Address} 下的子节点违反拓扑约束：{ex.Message}",
                     ex);
             }
 
             if (row.Address != childBuilder.Address || row.Level != (int)childBuilder.Level)
             {
                 throw new InvalidDataException(
-                    $"Project '{projectId}' expected node '{childBuilder.Address}' (level {(int)childBuilder.Level}), got '{row.Address}' (level {row.Level}).");
+                    $"项目 {projectId} 期望节点 {childBuilder.Address}（层级 {(int)childBuilder.Level}），实际为 {row.Address}（层级 {row.Level}）。");
             }
 
             PopulateChildren(projectId, childBuilder, childrenByParent);

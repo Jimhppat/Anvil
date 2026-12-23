@@ -118,7 +118,7 @@ public interface IProjectTopologyService
 - **【保存并锁定】按钮防呆校验**：
   每次 `draft.Changed` 事件触发时，调一次 `var check = draft.Validate()`：
   - 按钮 `IsEnabled = check.CanCommit`（若当前 0 个控制组，或存在 0 节点的空控制组，`CanCommit` 为 `false`，`check.Errors` 直接给出中文提示原因）；
-  - 点击按钮时调用 `await service.CommitAllocationDraftAsync(workspace, draft, ct)`，落库成功后页面自动切为只读锁定态，所有未进组节点在数据库中自动打上 `Unassigned` 标记。
+  - 点击按钮时调用 `await service.CommitAllocationDraftAsync(workspace, draft, ct)`，落库成功后 `workspace.IsControlGroupsLocked` 与 `draft.IsCommitted` 均自动变为 `true`（工作区与草稿实例同时冻结为只读态，防止旧引用继续修改），所有未进组节点在数据库中自动打上 `Unassigned` 标记。
 
 ---
 

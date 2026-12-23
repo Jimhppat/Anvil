@@ -4,19 +4,12 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Anvil.Kernel.Topology;
 
-/// <summary>单节点启停状态变更事件参数。</summary>
-public readonly record struct TopologyStateChangedEventArgs(
-    TopologyNode TargetNode,
-    bool IsSelfEnabled,
-    bool IsEnabled,
-    ImmutableArray<TopologyNode> EffectiveChangedNodes);
-
 /// <summary>基于静态拓扑树的单节点动态启停状态（线程安全）。</summary>
 public sealed class TopologyState
 {
     // 保护启停状态修改；持锁时不调用外部事件回调。
     private readonly Lock _gate = new();
-    private readonly ILogger _logger;
+    private readonly TopologyStateEvents _events;
     private readonly bool[] _selfEnabled;
     private readonly bool[] _effectiveEnabled;
     private readonly SortedSet<TopologyAddress> _selfDisabled = [];
@@ -30,7 +23,7 @@ public sealed class TopologyState
     {
         ArgumentNullException.ThrowIfNull(tree);
         Tree = tree;
-        _logger = logger ?? NullLogger.Instance;
+        _events = new TopologyStateEvents(this, logger ?? NullLogger.Instance);
 
         var total = tree.TotalNodeCount;
         _selfEnabled = new bool[total];
@@ -46,13 +39,15 @@ public sealed class TopologyState
     }
 
     public TopologyTree Tree { get; }
-
     public int EnabledNodeCount => Volatile.Read(ref _enabledNodeCount);
-
     public int SelfDisabledCount { get { lock (_gate) { return _selfDisabled.Count; } } }
 
-    /// <summary>物理节点启停状态变化后在锁外触发。</summary>
-    public event Action<TopologyState, TopologyStateChangedEventArgs>? StateChanged;
+    /// <summary>物理节点启停状态变化后在锁外串行触发。</summary>
+    public event Action<TopologyState, TopologyStateChangedEventArgs>? StateChanged
+    {
+        add => _events.Changed += value;
+        remove => _events.Changed -= value;
+    }
 
     public int GetEnabledNodeCount(TopologyLevel level)
     {
@@ -60,17 +55,10 @@ public sealed class TopologyState
         return Volatile.Read(ref _enabledCountsByLevel[(int)level]);
     }
 
-    public bool IsSelfEnabled(TopologyNode node) =>
-        Volatile.Read(ref _selfEnabled[EnsureOwnedNode(node).FlatIndex]);
-
-    public bool IsSelfEnabled(TopologyAddress address) =>
-        Volatile.Read(ref _selfEnabled[Tree.GetNode(address).FlatIndex]);
-
-    public bool IsEnabled(TopologyNode node) =>
-        Volatile.Read(ref _effectiveEnabled[EnsureOwnedNode(node).FlatIndex]);
-
-    public bool IsEnabled(TopologyAddress address) =>
-        Volatile.Read(ref _effectiveEnabled[Tree.GetNode(address).FlatIndex]);
+    public bool IsSelfEnabled(TopologyNode node) => Volatile.Read(ref _selfEnabled[EnsureOwnedNode(node).FlatIndex]);
+    public bool IsSelfEnabled(TopologyAddress address) => Volatile.Read(ref _selfEnabled[Tree.GetNode(address).FlatIndex]);
+    public bool IsEnabled(TopologyNode node) => Volatile.Read(ref _effectiveEnabled[EnsureOwnedNode(node).FlatIndex]);
+    public bool IsEnabled(TopologyAddress address) => Volatile.Read(ref _effectiveEnabled[Tree.GetNode(address).FlatIndex]);
 
     /// <summary>导出当前所有自身被禁用的节点坐标（按前序排列）。</summary>
     public ImmutableArray<TopologyAddress> GetSelfDisabledAddresses()
@@ -86,12 +74,10 @@ public sealed class TopologyState
     {
         if (!address.Level.CanDisableNode())
         {
-            throw new InvalidOperationException(
-                $"Node '{address}' at level '{address.Level}' cannot be enabled or disabled.");
+            throw new InvalidOperationException($"节点 {address}（层级 {address.Level}）不支持启停切换。");
         }
 
         var target = Tree.GetNode(address);
-        TopologyStateChangedEventArgs eventArgs;
 
         lock (_gate)
         {
@@ -113,17 +99,10 @@ public sealed class TopologyState
             var parentEffective = _effectiveEnabled[target.Parent!.FlatIndex];
             var newEffective = enabled && parentEffective;
             var changedNodes = UpdateSubtreeEffectiveState(target, newEffective);
-            eventArgs = new TopologyStateChangedEventArgs(target, enabled, newEffective, changedNodes);
+            _events.Enqueue(new TopologyStateChangedEventArgs(target, enabled, newEffective, changedNodes));
         }
 
-        _logger.LogInformation(
-            "Topology node {Address} self-enabled={SelfEnabled}, effective={Effective}, cascaded={CascadedCount}.",
-            address,
-            enabled,
-            eventArgs.IsEnabled,
-            eventArgs.EffectiveChangedNodes.Length);
-
-        StateChanged?.Invoke(this, eventArgs);
+        _events.Flush();
         return true;
     }
 
@@ -172,8 +151,7 @@ public sealed class TopologyState
         {
             if (!address.Level.CanDisableNode())
             {
-                throw new InvalidOperationException(
-                    $"Node '{address}' at level '{address.Level}' cannot be disabled.");
+                throw new InvalidOperationException($"节点 {address}（层级 {address.Level}）不支持禁用。");
             }
 
             var node = Tree.GetNode(address);
@@ -286,7 +264,10 @@ public sealed class TopologyState
         {
             yield return child;
             foreach (var item in EnumerateEnabledDescendants(child, null))
+            {
                 yield return item;
+            }
+
             yield break;
         }
 
@@ -299,7 +280,9 @@ public sealed class TopologyState
         if (child.Level < targetLevel.Value && child.Children.Length > 0)
         {
             foreach (var item in EnumerateEnabledDescendants(child, targetLevel))
+            {
                 yield return item;
+            }
         }
     }
 
@@ -308,6 +291,6 @@ public sealed class TopologyState
         ArgumentNullException.ThrowIfNull(node);
         return Tree.OwnsNode(node)
             ? node
-            : throw new ArgumentException("Node does not belong to this TopologyState's tree.", nameof(node));
+            : throw new ArgumentException("节点不属于当前拓扑状态对应的拓扑树。", nameof(node));
     }
 }

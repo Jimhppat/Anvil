@@ -28,16 +28,17 @@ public sealed class ControlGroupSetBuilder
         ArgumentException.ThrowIfNullOrWhiteSpace(groupId);
         ArgumentNullException.ThrowIfNull(assignedNodes);
 
-        if (_groupIds.Contains(groupId))
+        var normalizedId = groupId.Trim();
+        if (_groupIds.Contains(normalizedId))
         {
-            throw new InvalidOperationException($"Control group '{groupId}' already exists.");
+            throw new InvalidOperationException($"控制组 {normalizedId} 已存在。");
         }
 
-        var compressedRoots = ValidateAndCompressRoots(groupId, assignedNodes);
-        ClaimNodesOrThrow(groupId, compressedRoots);
+        var compressedRoots = ValidateAndCompressRoots(normalizedId, assignedNodes);
+        ClaimNodesOrThrow(normalizedId, compressedRoots);
 
-        _groupIds.Add(groupId);
-        _groups.Add(new PendingGroup(groupId, compressedRoots));
+        _groupIds.Add(normalizedId);
+        _groups.Add(new PendingGroup(normalizedId, compressedRoots));
         return this;
     }
 
@@ -87,14 +88,12 @@ public sealed class ControlGroupSetBuilder
         {
             if (!address.Level.IsPhysical())
             {
-                throw new InvalidOperationException(
-                    $"Cannot assign project root '{address}' to control group '{groupId}'.");
+                throw new InvalidOperationException($"禁止将项目根节点 {address} 分配进控制组 {groupId}。");
             }
 
             if (!Tree.Contains(address))
             {
-                throw new KeyNotFoundException(
-                    $"Topology node '{address}' does not exist in this project's topology tree.");
+                throw new KeyNotFoundException($"当前项目拓扑树中不存在节点 {address}。");
             }
 
             sortedUnique.Add(address);
@@ -102,9 +101,7 @@ public sealed class ControlGroupSetBuilder
 
         if (sortedUnique.Count == 0)
         {
-            throw new ArgumentException(
-                $"Control group '{groupId}' must contain at least one physical node.",
-                nameof(assignedNodes));
+            throw new ArgumentException($"控制组 {groupId} 至少必须包含 1 个物理节点。", nameof(assignedNodes));
         }
 
         // 按前序归约同组冗余子节点，只保留顶层分配根。
@@ -154,7 +151,7 @@ public sealed class ControlGroupSetBuilder
         if (existingOwner is not null)
         {
             throw new InvalidOperationException(
-                $"Cannot assign '{requestedRoot}' to control group '{groupId}' because node '{checkNode.Address}' already belongs to control group '{existingOwner}'.");
+                $"无法将 {requestedRoot} 分配给控制组 {groupId}：节点 {checkNode.Address} 已归属控制组 {existingOwner}。");
         }
     }
 

@@ -120,8 +120,22 @@ internal sealed class TcpSession : IAsyncDisposable
             return read;
         }
 
-        public override int Read(byte[] buffer, int offset, int count) =>
-            ReadAsync(buffer.AsMemory(offset, count), CancellationToken.None).AsTask().GetAwaiter().GetResult();
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            ValidateBufferArguments(buffer, offset, count);
+            if (count == 0)
+            {
+                return 0;
+            }
+
+            var read = socket.Receive(buffer, offset, count, SocketFlags.None);
+            if (read == 0)
+            {
+                throw new EndOfStreamException("远端已关闭 TCP 连接。");
+            }
+
+            return read;
+        }
 
         public override async ValueTask WriteAsync(
             ReadOnlyMemory<byte> buffer,
@@ -134,8 +148,16 @@ internal sealed class TcpSession : IAsyncDisposable
             }
         }
 
-        public override void Write(byte[] buffer, int offset, int count) =>
-            WriteAsync(buffer.AsMemory(offset, count), CancellationToken.None).AsTask().GetAwaiter().GetResult();
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            ValidateBufferArguments(buffer, offset, count);
+            var remaining = buffer.AsSpan(offset, count);
+            while (!remaining.IsEmpty)
+            {
+                var sent = socket.Send(remaining, SocketFlags.None);
+                remaining = remaining[sent..];
+            }
+        }
 
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
 

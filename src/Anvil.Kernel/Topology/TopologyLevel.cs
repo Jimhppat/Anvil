@@ -104,7 +104,7 @@ public static class TopologyRules
             throw new ArgumentOutOfRangeException(
                 paramName ?? nameof(level),
                 level,
-                $"Unknown topology level '{level}'.");
+                $"未知的拓扑层级：{level}。");
         }
     }
 
@@ -115,7 +115,7 @@ public static class TopologyRules
             throw new ArgumentOutOfRangeException(
                 paramName ?? nameof(middleLevels),
                 middleLevels,
-                $"Invalid topology middle levels '{middleLevels}'.");
+                $"非法的中间层裁剪掩码：{middleLevels}。");
         }
     }
 
@@ -126,7 +126,7 @@ public static class TopologyRules
             throw new ArgumentOutOfRangeException(
                 paramName ?? nameof(index),
                 index,
-                $"Topology index must be between {MinIndex} and {MaxIndex}.");
+                $"拓扑节点序号必须在 {MinIndex} 到 {MaxIndex} 之间。");
         }
     }
 
@@ -137,7 +137,7 @@ public static class TopologyRules
             throw new ArgumentOutOfRangeException(
                 paramName,
                 index,
-                $"Optional topology index must be 0 or between {MinIndex} and {MaxIndex}.");
+                $"可选拓扑节点序号必须为 0 或在 {MinIndex} 到 {MaxIndex} 之间。");
         }
     }
 

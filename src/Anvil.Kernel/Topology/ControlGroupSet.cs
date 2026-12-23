@@ -43,13 +43,13 @@ public sealed class ControlGroupSet
     public bool TryGetGroup(string groupId, [NotNullWhen(true)] out ControlGroup? group)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(groupId);
-        return _groupsById.TryGetValue(groupId, out group);
+        return _groupsById.TryGetValue(groupId.Trim(), out group);
     }
 
     public ControlGroup GetGroup(string groupId) =>
         TryGetGroup(groupId, out var group)
             ? group
-            : throw new KeyNotFoundException($"Control group '{groupId}' does not exist.");
+            : throw new KeyNotFoundException($"控制组 {groupId} 不存在。");
 
     /// <summary>获取指定节点的静态分配标记与所属控制组。</summary>
     public NodeAllocation GetAllocation(TopologyNode node)
@@ -57,7 +57,7 @@ public sealed class ControlGroupSet
         ArgumentNullException.ThrowIfNull(node);
         if (!Tree.OwnsNode(node))
         {
-            throw new ArgumentException("Node does not belong to this ControlGroupSet's tree.", nameof(node));
+            throw new ArgumentException("节点不属于当前控制组集合对应的拓扑树。", nameof(node));
         }
 
         return _allocationsByFlatIndex[node.FlatIndex];

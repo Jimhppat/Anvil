@@ -46,30 +46,30 @@ public sealed class SqliteTopologyStateStore : ITopologyStateStore
         TopologyTree tree,
         CancellationToken cancellationToken = default)
     {
-        SqliteTopologyDatabase.ValidateRequiredText(projectId, nameof(projectId));
+        var normalizedProjectId = SqliteTopologyDatabase.NormalizeRequiredText(projectId, nameof(projectId));
         ArgumentNullException.ThrowIfNull(tree);
 
         await using var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         var projectExists = await connection.ExecuteScalarAsync<long>(
             new CommandDefinition(
                 "SELECT EXISTS(SELECT 1 FROM projects WHERE id = @Id);",
-                new { Id = projectId },
+                new { Id = normalizedProjectId },
                 cancellationToken: cancellationToken))
             .ConfigureAwait(false);
 
         if (projectExists == 0)
         {
-            throw new KeyNotFoundException($"Project '{projectId}' does not exist.");
+            throw new KeyNotFoundException($"项目 {normalizedProjectId} 不存在。");
         }
 
         var rawAddresses = await connection.QueryAsync<string>(
             new CommandDefinition(
                 "SELECT address FROM project_disabled_nodes WHERE project_id = @ProjectId ORDER BY address;",
-                new { ProjectId = projectId },
+                new { ProjectId = normalizedProjectId },
                 cancellationToken: cancellationToken))
             .ConfigureAwait(false);
 
-        var disabled = ParseValidatedDisabledAddresses(projectId, tree, rawAddresses);
+        var disabled = ParseValidatedDisabledAddresses(normalizedProjectId, tree, rawAddresses);
         return new TopologyState(tree, disabled, _logger);
     }
 
@@ -80,24 +80,23 @@ public sealed class SqliteTopologyStateStore : ITopologyStateStore
         bool enabled,
         CancellationToken cancellationToken = default)
     {
-        SqliteTopologyDatabase.ValidateRequiredText(projectId, nameof(projectId));
+        var normalizedProjectId = SqliteTopologyDatabase.NormalizeRequiredText(projectId, nameof(projectId));
         ArgumentNullException.ThrowIfNull(state);
 
         if (!address.Level.CanDisableNode())
         {
-            throw new InvalidOperationException(
-                $"Node '{address}' at level '{address.Level}' cannot be enabled or disabled.");
+            throw new InvalidOperationException($"节点 {address}（层级 {address.Level}）不支持启停切换。");
         }
 
         if (!state.Tree.Contains(address))
         {
-            throw new KeyNotFoundException($"Node '{address}' does not exist in topology tree.");
+            throw new KeyNotFoundException($"当前拓扑树中不存在节点 {address}。");
         }
 
         await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await PersistNodeStateAsync(projectId, address, enabled, cancellationToken).ConfigureAwait(false);
+            await PersistNodeStateAsync(normalizedProjectId, address, enabled, cancellationToken).ConfigureAwait(false);
             return state.SetEnabled(address, enabled);
         }
         finally
@@ -125,9 +124,7 @@ public sealed class SqliteTopologyStateStore : ITopologyStateStore
             }
             catch (SqliteException ex) when (ex.SqliteExtendedErrorCode == SqliteConstraintForeignKey)
             {
-                throw new KeyNotFoundException(
-                    $"Node '{address}' does not exist in persisted project '{projectId}'.",
-                    ex);
+                throw new KeyNotFoundException($"持久化项目 {projectId} 中不存在节点 {address}。", ex);
             }
 
             return;
@@ -145,8 +142,7 @@ public sealed class SqliteTopologyStateStore : ITopologyStateStore
 
             if (exists == 0)
             {
-                throw new KeyNotFoundException(
-                    $"Node '{address}' does not exist in persisted project '{projectId}'.");
+                throw new KeyNotFoundException($"持久化项目 {projectId} 中不存在节点 {address}。");
             }
         }
     }
@@ -163,8 +159,7 @@ public sealed class SqliteTopologyStateStore : ITopologyStateStore
                 || !address.Level.CanDisableNode()
                 || !tree.Contains(address))
             {
-                throw new InvalidDataException(
-                    $"Project '{projectId}' contains invalid disabled node address '{raw}'.");
+                throw new InvalidDataException($"项目 {projectId} 包含非法禁用节点坐标 {raw}。");
             }
 
             list.Add(address);

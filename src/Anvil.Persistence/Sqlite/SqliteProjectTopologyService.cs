@@ -2,6 +2,7 @@ using Anvil.Application.Topology;
 using Anvil.Kernel.Topology;
 using Anvil.Persistence.Topology;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Anvil.Persistence.Sqlite;
 
@@ -18,7 +19,7 @@ public sealed class SqliteProjectTopologyService : IProjectTopologyService
             new SqliteProjectTopologyStore(database, logger),
             new SqliteProjectControlGroupStore(database, logger),
             new SqliteTopologyStateStore(database, logger),
-            logger ?? database?.Logger!)
+            logger ?? database?.Logger)
     {
     }
 
@@ -26,17 +27,16 @@ public sealed class SqliteProjectTopologyService : IProjectTopologyService
         IProjectTopologyStore projectStore,
         IProjectControlGroupStore groupStore,
         ITopologyStateStore stateStore,
-        ILogger logger)
+        ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(projectStore);
         ArgumentNullException.ThrowIfNull(groupStore);
         ArgumentNullException.ThrowIfNull(stateStore);
-        ArgumentNullException.ThrowIfNull(logger);
 
         _projectStore = projectStore;
         _groupStore = groupStore;
         _stateStore = stateStore;
-        _logger = logger;
+        _logger = logger ?? NullLogger.Instance;
     }
 
     public Task<IReadOnlyList<ProjectListItem>> ListProjectsAsync(
@@ -49,13 +49,12 @@ public sealed class SqliteProjectTopologyService : IProjectTopologyService
         string? projectId = null,
         CancellationToken cancellationToken = default)
     {
-        SqliteTopologyDatabase.ValidateRequiredText(name, nameof(name));
+        var trimmedName = SqliteTopologyDatabase.NormalizeRequiredText(name, nameof(name));
         ArgumentNullException.ThrowIfNull(tree);
 
-        var trimmedName = name.Trim();
-        var resolvedId = string.IsNullOrWhiteSpace(projectId)
+        var resolvedId = projectId is null
             ? Guid.CreateVersion7().ToString()
-            : projectId.Trim();
+            : SqliteTopologyDatabase.NormalizeRequiredText(projectId, nameof(projectId));
 
         await _projectStore.CreateAsync(resolvedId, trimmedName, tree, cancellationToken)
             .ConfigureAwait(false);
@@ -68,9 +67,9 @@ public sealed class SqliteProjectTopologyService : IProjectTopologyService
         string projectId,
         CancellationToken cancellationToken = default)
     {
-        SqliteTopologyDatabase.ValidateRequiredText(projectId, nameof(projectId));
+        var normalizedId = SqliteTopologyDatabase.NormalizeRequiredText(projectId, nameof(projectId));
 
-        var project = await _projectStore.GetAsync(projectId, cancellationToken).ConfigureAwait(false);
+        var project = await _projectStore.GetAsync(normalizedId, cancellationToken).ConfigureAwait(false);
         var groups = await _groupStore.TryGetAsync(project.Id, project.Tree, cancellationToken).ConfigureAwait(false);
         var state = await _stateStore.LoadStateAsync(project.Id, project.Tree, cancellationToken).ConfigureAwait(false);
 
@@ -82,8 +81,7 @@ public sealed class SqliteProjectTopologyService : IProjectTopologyService
         ArgumentNullException.ThrowIfNull(workspace);
         if (workspace.IsControlGroupsLocked)
         {
-            throw new InvalidOperationException(
-                $"Control groups for project '{workspace.Id}' are already locked and cannot be edited.");
+            throw new InvalidOperationException($"项目 {workspace.Id} 的控制组已锁定，不可再次编辑。");
         }
 
         return new ControlGroupAllocationDraft(workspace.Id, workspace.Tree);
@@ -99,14 +97,13 @@ public sealed class SqliteProjectTopologyService : IProjectTopologyService
 
         if (workspace.IsControlGroupsLocked)
         {
-            throw new InvalidOperationException(
-                $"Control groups for project '{workspace.Id}' are already locked.");
+            throw new InvalidOperationException($"项目 {workspace.Id} 的控制组已锁定。");
         }
 
         if (!string.Equals(workspace.Id, draft.ProjectId, StringComparison.Ordinal)
             || !ReferenceEquals(workspace.Tree, draft.Tree))
         {
-            throw new ArgumentException("Allocation draft does not belong to the specified project workspace.", nameof(draft));
+            throw new ArgumentException("传入的分配草稿不属于指定的项目工作区。", nameof(draft));
         }
 
         var definitions = draft.ToDefinitions();
@@ -114,6 +111,7 @@ public sealed class SqliteProjectTopologyService : IProjectTopologyService
             .ConfigureAwait(false);
 
         workspace.AttachLockedControlGroups(committed);
+        draft.MarkCommitted();
         return committed;
     }
 

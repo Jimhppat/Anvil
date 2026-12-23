@@ -244,7 +244,7 @@ public interface IProjectTopologyStore
     Task CreateAsync(string id, string name, TopologyTree tree, CancellationToken cancellationToken = default);
     Task<ProjectTopology?> TryGetAsync(string id, CancellationToken cancellationToken = default);
     Task<ProjectTopology> GetAsync(string id, CancellationToken cancellationToken = default);
-    Task<IReadOnlyList<ProjectSummary>> ListAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ProjectListItem>> ListAsync(CancellationToken cancellationToken = default);
     Task<bool> DeleteAsync(string id, CancellationToken cancellationToken = default);
 }
 

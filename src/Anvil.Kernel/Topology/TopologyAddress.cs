@@ -14,12 +14,7 @@ public readonly record struct TopologyAddress : IComparable<TopologyAddress>, IS
     private readonly byte _product;
 
     internal TopologyAddress(
-        TopologyLevel level,
-        byte cabinet,
-        byte layer,
-        byte slot,
-        byte fixture,
-        byte product)
+        TopologyLevel level, byte cabinet, byte layer, byte slot, byte fixture, byte product)
     {
         _level = level;
         _cabinet = cabinet;
@@ -30,10 +25,8 @@ public readonly record struct TopologyAddress : IComparable<TopologyAddress>, IS
     }
 
     public static TopologyAddress Root => default;
-
     public TopologyLevel Level => _level;
     public bool IsRoot => _level == TopologyLevel.Project;
-
     public byte Cabinet => _cabinet;
     public byte Layer => _layer;
     public byte Slot => _slot;
@@ -88,17 +81,35 @@ public readonly record struct TopologyAddress : IComparable<TopologyAddress>, IS
         return CreateFromValidated(cabinet, layer, slot, fixture, product);
     }
 
-    public static TopologyAddress ForCabinet(byte cabinet) =>
-        CreateValidated(TopologyLevel.Cabinet, cabinet);
+    public static TopologyAddress ForCabinet(byte cabinet)
+    {
+        TopologyRules.EnsureValidIndex(cabinet, nameof(cabinet));
+        return new TopologyAddress(TopologyLevel.Cabinet, cabinet, 0, 0, 0, 0);
+    }
 
-    public static TopologyAddress ForLayer(byte cabinet, byte layer) =>
-        CreateValidated(TopologyLevel.Layer, cabinet, layer);
+    public static TopologyAddress ForLayer(byte cabinet, byte layer)
+    {
+        TopologyRules.EnsureValidIndex(cabinet, nameof(cabinet));
+        TopologyRules.EnsureValidIndex(layer, nameof(layer));
+        return new TopologyAddress(TopologyLevel.Layer, cabinet, layer, 0, 0, 0);
+    }
 
-    public static TopologyAddress ForSlot(byte cabinet, byte layer, byte slot) =>
-        CreateValidated(TopologyLevel.Slot, cabinet, layer, slot);
+    public static TopologyAddress ForSlot(byte cabinet, byte layer, byte slot)
+    {
+        TopologyRules.EnsureValidIndex(cabinet, nameof(cabinet));
+        TopologyRules.EnsureValidIndex(layer, nameof(layer));
+        TopologyRules.EnsureValidIndex(slot, nameof(slot));
+        return new TopologyAddress(TopologyLevel.Slot, cabinet, layer, slot, 0, 0);
+    }
 
-    public static TopologyAddress ForFixture(byte cabinet, byte layer, byte slot, byte fixture) =>
-        CreateValidated(TopologyLevel.Fixture, cabinet, layer, slot, fixture);
+    public static TopologyAddress ForFixture(byte cabinet, byte layer, byte slot, byte fixture)
+    {
+        TopologyRules.EnsureValidIndex(cabinet, nameof(cabinet));
+        TopologyRules.EnsureValidIndex(layer, nameof(layer));
+        TopologyRules.EnsureValidIndex(slot, nameof(slot));
+        TopologyRules.EnsureValidIndex(fixture, nameof(fixture));
+        return new TopologyAddress(TopologyLevel.Fixture, cabinet, layer, slot, fixture, 0);
+    }
 
     /// <summary>四层全禁用时直挂项目的产品位坐标。</summary>
     public static TopologyAddress ForProduct(byte product)
@@ -107,23 +118,14 @@ public readonly record struct TopologyAddress : IComparable<TopologyAddress>, IS
         return new TopologyAddress(TopologyLevel.Product, 0, 0, 0, 0, product);
     }
 
-    public static TopologyAddress ForProduct(byte cabinet, byte layer, byte slot, byte fixture, byte product) =>
-        CreateValidated(TopologyLevel.Product, cabinet, layer, slot, fixture, product);
-
-    private static TopologyAddress CreateValidated(
-        TopologyLevel level,
-        byte cabinet,
-        byte layer = 0,
-        byte slot = 0,
-        byte fixture = 0,
-        byte product = 0)
+    public static TopologyAddress ForProduct(byte cabinet, byte layer, byte slot, byte fixture, byte product)
     {
         TopologyRules.EnsureValidIndex(cabinet, nameof(cabinet));
-        if (level >= TopologyLevel.Layer) TopologyRules.EnsureValidIndex(layer, nameof(layer));
-        if (level >= TopologyLevel.Slot) TopologyRules.EnsureValidIndex(slot, nameof(slot));
-        if (level >= TopologyLevel.Fixture) TopologyRules.EnsureValidIndex(fixture, nameof(fixture));
-        if (level >= TopologyLevel.Product) TopologyRules.EnsureValidIndex(product, nameof(product));
-        return new TopologyAddress(level, cabinet, layer, slot, fixture, product);
+        TopologyRules.EnsureValidIndex(layer, nameof(layer));
+        TopologyRules.EnsureValidIndex(slot, nameof(slot));
+        TopologyRules.EnsureValidIndex(fixture, nameof(fixture));
+        TopologyRules.EnsureValidIndex(product, nameof(product));
+        return new TopologyAddress(TopologyLevel.Product, cabinet, layer, slot, fixture, product);
     }
 
     /// <summary>生成指定更深层级的子节点坐标。</summary>
@@ -132,8 +134,7 @@ public readonly record struct TopologyAddress : IComparable<TopologyAddress>, IS
         TopologyRules.EnsureDefined(childLevel, nameof(childLevel));
         if (childLevel <= _level)
         {
-            throw new InvalidOperationException(
-                $"Cannot create child at level '{childLevel}' under address '{this}' (level '{_level}').");
+            throw new InvalidOperationException($"无法在坐标 {this}（层级 {_level}）下创建 {childLevel} 子节点。");
         }
 
         TopologyRules.EnsureValidIndex(index, nameof(index));
@@ -144,7 +145,7 @@ public readonly record struct TopologyAddress : IComparable<TopologyAddress>, IS
             TopologyLevel.Slot => new TopologyAddress(TopologyLevel.Slot, _cabinet, _layer, index, 0, 0),
             TopologyLevel.Fixture => new TopologyAddress(TopologyLevel.Fixture, _cabinet, _layer, _slot, index, 0),
             TopologyLevel.Product => new TopologyAddress(TopologyLevel.Product, _cabinet, _layer, _slot, _fixture, index),
-            _ => throw new InvalidOperationException($"Unsupported child topology level '{childLevel}'."),
+            _ => throw new InvalidOperationException($"不支持的子节点层级：{childLevel}。"),
         };
     }
 
@@ -211,18 +212,12 @@ public readonly record struct TopologyAddress : IComparable<TopologyAddress>, IS
         TopologyRules.EnsureDefined(level, nameof(level));
         if (level > _level)
         {
-            throw new ArgumentOutOfRangeException(
-                nameof(level),
-                level,
-                $"Cannot get ancestor at level '{level}' from address '{this}'.");
+            throw new ArgumentOutOfRangeException(nameof(level), level, $"坐标 {this} 无法获取更深层级 {level} 的祖先。");
         }
 
-        if (!TryGetAncestor(level, out var ancestor))
-        {
-            throw new InvalidOperationException($"Address '{this}' does not contain omitted level '{level}'.");
-        }
-
-        return ancestor;
+        return TryGetAncestor(level, out var ancestor)
+            ? ancestor
+            : throw new InvalidOperationException($"坐标 {this} 不包含已裁剪的层级 {level}。");
     }
 
     public bool IsAncestorOf(TopologyAddress other)
@@ -265,7 +260,7 @@ public readonly record struct TopologyAddress : IComparable<TopologyAddress>, IS
     public static TopologyAddress Parse(ReadOnlySpan<char> s, IFormatProvider? provider = null) =>
         TopologyAddressFormat.TryParse(s, out var result)
             ? result
-            : throw new FormatException($"Invalid topology address '{s}'.");
+            : throw new FormatException($"非法的拓扑寻址坐标：{s}。");
 
     public static bool TryParse([NotNullWhen(true)] string? s, out TopologyAddress result) =>
         TryParse(s, CultureInfo.InvariantCulture, out result);
@@ -281,15 +276,14 @@ public readonly record struct TopologyAddress : IComparable<TopologyAddress>, IS
         return TopologyAddressFormat.TryParse(s.AsSpan(), out result);
     }
 
+    public static bool TryParse(ReadOnlySpan<char> s, out TopologyAddress result) =>
+        TopologyAddressFormat.TryParse(s, out result);
+
     public static bool TryParse(ReadOnlySpan<char> s, IFormatProvider? provider, out TopologyAddress result) =>
         TopologyAddressFormat.TryParse(s, out result);
 
     private static TopologyAddress CreateFromValidated(
-        byte cabinet,
-        byte layer,
-        byte slot,
-        byte fixture,
-        byte product)
+        byte cabinet, byte layer, byte slot, byte fixture, byte product)
     {
         var level = product != 0 ? TopologyLevel.Product
             : fixture != 0 ? TopologyLevel.Fixture

@@ -1,5 +1,4 @@
 using System.IO.Ports;
-using Anvil.Hardware.Channels.Tcp;
 using Anvil.Kernel.Connectivity;
 
 namespace Anvil.Hardware.Channels.Serial;
@@ -74,7 +73,7 @@ public sealed record SerialChannelOptions
         init
         {
             ArgumentNullException.ThrowIfNull(value, nameof(Policy));
-            value.ValidatePolicy();
+            value.Validate();
             field = value;
         }
     } = new();

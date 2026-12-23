@@ -83,7 +83,7 @@ public sealed class TopologyTree
     public TopologyNode GetNode(TopologyAddress address) =>
         TryGetNode(address, out var node)
             ? node
-            : throw new KeyNotFoundException($"Topology node '{address}' does not exist in this tree.");
+            : throw new KeyNotFoundException($"当前拓扑树中不存在节点 {address}。");
 
     public IEnumerable<TopologyNode> GetAllNodes() => _nodesByFlatIndex;
 

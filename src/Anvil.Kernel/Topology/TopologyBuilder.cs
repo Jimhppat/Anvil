@@ -63,7 +63,7 @@ public sealed class TopologyBuilder
         if (countsPerChildLevel.Length != expectedDepthCount)
         {
             throw new ArgumentException(
-                $"Expected {expectedDepthCount} child level count(s), got {countsPerChildLevel.Length}.",
+                $"需要传入 {expectedDepthCount} 个子层级数量，实际传入 {countsPerChildLevel.Length} 个。",
                 nameof(countsPerChildLevel));
         }
 
@@ -75,13 +75,13 @@ public sealed class TopologyBuilder
                 throw new ArgumentOutOfRangeException(
                     nameof(countsPerChildLevel),
                     count,
-                    $"Count must be between 0 and {TopologyRules.MaxChildrenPerNode}.");
+                    $"单层子节点数量必须在 0 到 {TopologyRules.MaxChildrenPerNode} 之间。");
             }
 
             if (i > 0 && countsPerChildLevel[i - 1] == 0 && count > 0)
             {
                 throw new ArgumentException(
-                    $"Cannot specify count {count} for '{activeLevels[i + 1]}' when '{activeLevels[i]}' is 0.",
+                    $"上级层级 {activeLevels[i]} 数量为 0 时，下级层级 {activeLevels[i + 1]} 不能为 {count}。",
                     nameof(countsPerChildLevel));
             }
         }
@@ -169,15 +169,13 @@ public sealed class TopologyNodeBuilder
     {
         if (_depth >= _activeLevels.Length - 1)
         {
-            throw new InvalidOperationException(
-                $"Cannot add children to leaf node '{Address}' (level '{Level}').");
+            throw new InvalidOperationException($"叶子节点 {Address}（层级 {Level}）不能添加子节点。");
         }
 
         var currentCount = _children?.Count ?? 0;
         if (currentCount >= TopologyRules.MaxChildrenPerNode)
         {
-            throw new InvalidOperationException(
-                $"Node '{Address}' has reached the maximum of {TopologyRules.MaxChildrenPerNode} children.");
+            throw new InvalidOperationException($"节点 {Address} 的子节点数已达上限 {TopologyRules.MaxChildrenPerNode}。");
         }
 
         _children ??= [];
@@ -198,15 +196,14 @@ public sealed class TopologyNodeBuilder
 
         if (_depth >= _activeLevels.Length - 1)
         {
-            throw new InvalidOperationException(
-                $"Cannot add children to leaf node '{Address}' (level '{Level}').");
+            throw new InvalidOperationException($"叶子节点 {Address}（层级 {Level}）不能添加子节点。");
         }
 
         var currentCount = _children?.Count ?? 0;
         if (currentCount + count > TopologyRules.MaxChildrenPerNode)
         {
             throw new InvalidOperationException(
-                $"Adding {count} children to '{Address}' exceeds maximum {TopologyRules.MaxChildrenPerNode}.");
+                $"向节点 {Address} 添加 {count} 个子节点超出上限 {TopologyRules.MaxChildrenPerNode}。");
         }
 
         _children ??= new List<TopologyNodeBuilder>(count);

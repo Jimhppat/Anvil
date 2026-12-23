@@ -97,13 +97,13 @@ public sealed class SqliteTopologyDatabase
             new CommandDefinition("PRAGMA journal_mode = WAL;", cancellationToken: cancellationToken))
             .ConfigureAwait(false);
 
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = BeginWriteTransaction(connection);
         await connection.ExecuteAsync(
             new CommandDefinition(SchemaSql, transaction: transaction, cancellationToken: cancellationToken))
             .ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
-        _logger.LogInformation("SQLite topology schema initialized.");
+        _logger.LogInformation("SQLite 拓扑数据库表结构初始化完成。");
     }
 
     /// <summary>打开已开启外键约束和忙等待超时的 SQLite 连接。</summary>
@@ -127,8 +127,13 @@ public sealed class SqliteTopologyDatabase
         }
     }
 
-    internal static void ValidateRequiredText(string value, string paramName)
+    /// <summary>开启 IMMEDIATE 写事务，避免并发升级冲突。</summary>
+    internal static SqliteTransaction BeginWriteTransaction(SqliteConnection connection) =>
+        connection.BeginTransaction(deferred: false);
+
+    internal static string NormalizeRequiredText(string value, string paramName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(value, paramName);
+        return value.Trim();
     }
 }

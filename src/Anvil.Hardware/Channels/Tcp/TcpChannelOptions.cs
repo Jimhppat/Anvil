@@ -33,7 +33,7 @@ public sealed record TcpChannelOptions
         init
         {
             ArgumentNullException.ThrowIfNull(value, nameof(Policy));
-            value.ValidatePolicy();
+            value.Validate();
             field = value;
         }
     } = new();
@@ -60,10 +60,4 @@ public sealed record TcpChannelOptions
         ArgumentOutOfRangeException.ThrowIfGreaterThan(value, TimeSpan.FromHours(24), nameof(KeepAliveInterval));
         return value;
     }
-}
-
-internal static class PolicyValidationExtensions
-{
-    public static void ValidatePolicy(this ConnectionPolicy policy) =>
-        ArgumentOutOfRangeException.ThrowIfLessThan(policy.MaxRetryDelay, policy.InitialRetryDelay, nameof(policy));
 }

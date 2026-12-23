@@ -45,16 +45,16 @@ public sealed class ProjectWorkspace
 
         if (!ReferenceEquals(tree, state.Tree))
         {
-            throw new ArgumentException("TopologyState does not belong to the workspace tree.", nameof(state));
+            throw new ArgumentException("拓扑启停状态不属于当前工作区的拓扑树。", nameof(state));
         }
 
         if (controlGroups is not null && !ReferenceEquals(tree, controlGroups.GroupSet.Tree))
         {
-            throw new ArgumentException("ControlGroups do not belong to the workspace tree.", nameof(controlGroups));
+            throw new ArgumentException("控制组资源不属于当前工作区的拓扑树。", nameof(controlGroups));
         }
 
-        Id = id;
-        Name = name;
+        Id = id.Trim();
+        Name = name.Trim();
         Tree = tree;
         State = state;
         ControlGroups = controlGroups;
@@ -75,12 +75,13 @@ public sealed class ProjectWorkspace
         ArgumentNullException.ThrowIfNull(controlGroups);
         if (IsControlGroupsLocked)
         {
-            throw new InvalidOperationException($"Control groups for project '{Id}' are already locked.");
+            throw new InvalidOperationException($"项目 {Id} 的控制组已锁定。");
         }
 
-        if (controlGroups.ProjectId != Id || !ReferenceEquals(controlGroups.GroupSet.Tree, Tree))
+        if (!string.Equals(controlGroups.ProjectId.Trim(), Id, StringComparison.Ordinal)
+            || !ReferenceEquals(controlGroups.GroupSet.Tree, Tree))
         {
-            throw new ArgumentException("ControlGroups do not match this project workspace.", nameof(controlGroups));
+            throw new ArgumentException("控制组资源与当前项目工作区不匹配。", nameof(controlGroups));
         }
 
         ControlGroups = controlGroups;
